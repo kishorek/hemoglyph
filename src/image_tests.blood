@@ -1,0 +1,138 @@
+namespace hemoglyph
+
+fn it_png() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    for b in [
+        137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8,
+        0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 2u8, 8u8, 2u8, 0u8, 0u8, 0u8, 253u8, 212u8, 154u8, 115u8,
+        0u8, 0u8, 0u8, 22u8, 73u8, 68u8, 65u8, 84u8, 120u8, 156u8, 99u8, 248u8, 207u8, 192u8, 192u8,
+        240u8, 159u8, 129u8, 145u8, 129u8, 225u8, 255u8, 255u8, 255u8, 12u8, 0u8, 30u8, 246u8, 4u8,
+        253u8, 9u8, 237u8, 52u8, 62u8, 0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 174u8, 66u8, 96u8, 130u8,
+    ] { v.push(b) }
+    v
+}
+
+fn it_spec(h: u32, w: u32, limit: u32) -> ModelSpec {
+    ModelSpec {
+        file: "m.onnx".clone(), blake3: "".clone(), chars: "".clone(), license: "".clone(),
+        input_height: h, input_width: w,
+        mean: [0.485f64, 0.456f64, 0.406f64], std: [0.229f64, 0.224f64, 0.225f64],
+        scale: 0.00392156862745098f64, thresh: 0.3f64, box_thresh: 0.6f64,
+        unclip_ratio: 1.5f64, limit_side_len: limit,
+    }
+}
+
+fn it_solid(w: u32, h: u32, r: u8, g: u8, b: u8) -> Raster {
+    let rgb: Vec<u8> = Vec.new()
+    let n = w.to_u64() * h.to_u64()
+    let i = 0u64
+    while i < n {
+        rgb.push(r); rgb.push(g); rgb.push(b)
+        i += 1u64
+    }
+    Raster { w, h, rgb }
+}
+
+test "decode a real PNG and reject hostile bytes" {
+    let png = it_png()
+    let r = decode_image(png.view_of(), 100u64)?
+    assert r.w == 2u32 && r.h == 2u32
+    assert r.rgb[0u64] == 255u8 && r.rgb[1u64] == 0u8 && r.rgb[2u64] == 0u8
+    assert r.rgb[3u64] == 0u8 && r.rgb[4u64] == 255u8
+    assert r.rgb[6u64] == 0u8 && r.rgb[7u64] == 0u8 && r.rgb[8u64] == 255u8
+    let too_big = try decode_image(png.view_of(), 1u64)
+    assert too_big.is_err()
+    assert (too_big.err() ?? OcrError.Cancelled) is .ImageTooLarge
+    let bad = try decode_image([1u8, 2u8, 3u8, 4u8], 100u64)
+    assert bad.is_err()
+    assert (bad.err() ?? OcrError.Cancelled) is .BadImage
+}
+
+test "grayscale luminance" {
+    let r = it_solid(1u32, 1u32, 255u8, 255u8, 255u8)
+    assert r.gray().gray[0u64] == 255u8
+    let k = it_solid(1u32, 1u32, 0u8, 0u8, 0u8)
+    assert k.gray().gray[0u64] == 0u8
+    let mid = it_solid(1u32, 1u32, 100u8, 150u8, 200u8)
+    let g = mid.gray().gray[0u64].to_u64()
+    assert g >= 139u64 && g <= 141u64
+}
+
+test "bilinear resize of uniform colour stays uniform" {
+    let src = it_solid(4u32, 4u32, 10u8, 20u8, 30u8)
+    let out = resize_rgb(src, 7u32, 5u32)
+    assert out.w == 7u32 && out.h == 5u32 && out.rgb.len() == 7u64 * 5u64 * 3u64
+    assert out.rgb[0u64] == 10u8 && out.rgb[1u64] == 20u8 && out.rgb[2u64] == 30u8
+    assert out.rgb[out.rgb.len() - 1u64] == 30u8
+}
+
+test "crop rect clamps and perspective crop matches rect" {
+    let src = it_solid(10u32, 10u32, 40u8, 50u8, 60u8)
+    let q = Quad.rect(2.4f32, 3.2f32, 7.6f32, 8.4f32)
+    let c = crop_rect(src, q, 0i64)
+    assert c.w >= 4u32 && c.h >= 4u32
+    let p = crop_quad(src, Quad.rect(2.0f32, 3.0f32, 8.0f32, 9.0f32))
+    assert p.w == 6u32 && p.h == 6u32
+    let oob = crop_rect(src, Quad.rect(-20.0f32, -20.0f32, 5.0f32, 5.0f32), 0i64)
+    assert oob.w == 5u32 && oob.h == 5u32
+}
+
+test "detection preprocessing uses BGR order and rounds to 32" {
+    let src = it_solid(100u32, 50u32, 10u8, 20u8, 30u8)
+    let spec = it_spec(0u32, 0u32, 320u32)
+    let prep = det_preprocess(src, spec)
+    assert prep.in_w == 320u32 && prep.in_h == 160u32
+    assert prep.tensor.shape == [1u64, 3u64, 160u64, 320u64].to_vec() || prep.tensor.data.len() == 3u64 * 160u64 * 320u64
+    let plane = 160u64 * 320u64
+    let want_b = ((30.0f64 / 255.0f64 - 0.485f64) / 0.229f64).to_f32()
+    let got_b = prep.tensor.data[0u64]
+    let diff = absf(got_b - want_b)
+    assert diff < 0.01f32
+    let want_r = ((10.0f64 / 255.0f64 - 0.406f64) / 0.225f64).to_f32()
+    assert absf(prep.tensor.data[2u64 * plane] - want_r) < 0.01f32
+}
+
+test "recognition preprocessing pads to bucket width with zeros" {
+    let src = it_solid(100u32, 48u32, 128u8, 128u8, 128u8)
+    let spec = it_spec(48u32, 128u32, 960u32)
+    let t = rec_preprocess_width(src, spec, 128u32)
+    assert t.shape[0u64] == 1u64 && t.shape[1u64] == 3u64 && t.shape[2u64] == 48u64 && t.shape[3u64] == 128u64
+    let plane = 48u64 * 128u64
+    assert t.data[99u64] != 0.0f32
+    assert t.data[100u64] == 0.0f32
+    assert t.data[plane + 127u64] == 0.0f32
+    assert t.data[2u64 * plane + 100u64] == 0.0f32
+}
+
+test "deskew estimates and corrects a rotated page" {
+    let base = it_solid(240u32, 240u32, 255u8, 255u8, 255u8)
+    let px = base.rgb.view_of_mut()
+    let row = 40u32
+    while row <= 200u32 {
+        let y = row
+        let x = 30u32
+        while x < 210u32 {
+            let at = (y.to_u64() * 240u64 + x.to_u64()) * 3u64
+            px[at] = 0u8
+            px[at + 1u64] = 0u8
+            px[at + 2u64] = 0u8
+            x += 1u32
+        }
+        row += 40u32
+    }
+    let flat = estimate_skew(base)
+    assert absf(flat) < 0.35f32
+    let tilted = rotate_rgb(base, 2.0f32)
+    let est = estimate_skew(tilted)
+    assert absf(est + 2.0f32) <= 0.75f32
+    let (fixed, applied) = deskew(tilted)
+    assert applied < 0.0f32
+    assert fixed.w == 240u32 && fixed.h == 240u32
+}
+
+test "deskew leaves an upright page untouched" {
+    let base = it_solid(64u32, 64u32, 255u8, 255u8, 255u8)
+    let (out, angle) = deskew(base)
+    assert angle == 0.0f32
+    assert out.w == 64u32
+}

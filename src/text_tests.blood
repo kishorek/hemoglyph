@@ -1,0 +1,65 @@
+namespace hemoglyph
+
+test "Tamil split vowels compose to NFC" {
+    // கொ = க + ெ + ா, stored as one vowel sign ொ.
+    let composed = "கொ"
+    let split = "கொ"
+    assert normalize_nfc(split) == composed
+    // ோ = ே + ா
+    assert normalize_nfc("கோ") == "கோ"
+    // ௌ = ெ + ௗ
+    assert normalize_nfc("கௌ") == "கௌ"
+    // Already composed text is unchanged.
+    assert normalize_nfc(composed) == composed
+    assert normalize_nfc("Hello world") == "Hello world"
+}
+
+test "Tamil validity flags orphan signs without deleting them" {
+    assert tamil_issues("கொ").len() == 0u64
+    assert is_tamil_valid("தமிழ்")
+    let orphan = "ா"
+    let issues = tamil_issues(orphan)
+    assert issues.len() == 1u64
+    assert is_tamil_valid(" கா")
+    assert tamil_issues(" ை").len() == 1u64
+    assert tamil_issues("க ்").len() == 1u64
+}
+
+test "script classification" {
+    assert classify_script("Hello 123") is .English
+    assert classify_script("தமிழ்") is .Tamil
+    assert classify_script("Hello தமிழ்") is .Mixed
+    assert classify_script("12345 .-") is .English
+    assert classify_script("கொடுக்கப்பட்ட") is .Tamil
+    assert tamil_scalar_count("தமிழ் ABC") > latin_letter_count("தமிழ் ABC")
+    assert !looks_latin("தமிழ் ABC")
+    assert looks_latin("English only")
+}
+
+test "whitespace normalisation" {
+    assert normalize_spaces("  a\t b\n c  ") == "a b c"
+    assert normalize_spaces("   ") == ""
+    assert clean_text("  தமிழ்   வரி ") == "தமிழ் வரி"
+}
+
+test "context fix only touches a standalone ஆ" {
+    assert apply_context_fixes("ா") == "ர"
+    assert apply_context_fixes("கா") == "கா"
+    assert apply_context_fixes("ாா") == "ாா"
+}
+
+test "look-alike scoring keeps distinct scalars" {
+    assert "ா" != "ர"
+    assert "௧" != "க"
+    assert "ௌ" != "ெள"
+    assert normalize_nfc("கௌ") == "கௌ"
+    assert "கொ".len() == "கொ".len()
+}
+
+test "latin or digit helper" {
+    assert has_latin_or_digit("abc")
+    assert has_latin_or_digit("2026")
+    assert has_latin_or_digit("தமிழ் 7")
+    assert !has_latin_or_digit("...")
+    assert !has_latin_or_digit("தமிழ்")
+}

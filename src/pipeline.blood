@@ -1,0 +1,180 @@
+namespace hemoglyph
+
+/// Reusable OCR engine: loads models once and reads many pages.
+pub struct Engine {
+    pub pack: ModelPack,
+    pub options: Options,
+    priv det: Session,
+    priv rec: RecModels,
+}
+
+/// Load the detection and recognition sessions for the configured languages.
+pub fn open(move pack: ModelPack, move options: Options) -> Engine needs { std.sys.Fs } fails { OcrError } {
+    let det = load_role(pack, "det")?
+    let en_sess: Option<Session> = if options.use_english() { .Some(load_role(pack, "rec_en")?) } else { .None }
+    let ta_sess: Option<Session> = if options.use_tamil() { .Some(load_role(pack, "rec_ta")?) } else { .None }
+    let rec = RecModels {
+        en: en_sess,
+        ta: ta_sess,
+        en_spec: pack.manifest.rec_en.clone(),
+        ta_spec: pack.manifest.rec_ta.clone(),
+        en_chars: pack.en_chars.clone(),
+        ta_chars: pack.ta_chars.clone(),
+    }
+    Engine { pack, options, det, rec }
+}
+
+/// Build an engine from in-memory model bytes (used by the WebAssembly build).
+/// No filesystem access is required; checksums are verified before loading.
+pub fn open_bytes(
+    manifest_text: str,
+    det_bytes: Vec<u8>,
+    en_bytes: Vec<u8>,
+    ta_bytes: Vec<u8>,
+    en_chars_text: str,
+    ta_chars_text: str,
+    move options: Options,
+) -> Engine fails { OcrError } {
+    let manifest = parse_manifest(manifest_text)?
+    verify_model_bytes(manifest.det.clone(), det_bytes.view_of())?
+    verify_model_bytes(manifest.rec_en.clone(), en_bytes.view_of())?
+    verify_model_bytes(manifest.rec_ta.clone(), ta_bytes.view_of())?
+    let det = load(det_bytes.view_of())?
+    let en_sess: Option<Session> = if options.use_english() { .Some(load(en_bytes.view_of())?) } else { .None }
+    let ta_sess: Option<Session> = if options.use_tamil() { .Some(load(ta_bytes.view_of())?) } else { .None }
+    let en_chars = chars_from_text(en_chars_text)
+    let ta_chars = chars_from_text(ta_chars_text)
+    let rec = RecModels {
+        en: en_sess,
+        ta: ta_sess,
+        en_spec: manifest.rec_en.clone(),
+        ta_spec: manifest.rec_ta.clone(),
+        en_chars: en_chars.clone(),
+        ta_chars: ta_chars.clone(),
+    }
+    let pack = ModelPack { root: "".clone(), manifest, en_chars, ta_chars }
+    Engine { pack, options, det, rec }
+}
+
+/// Open a model pack directory and build an engine.
+pub fn open_dir(dir: str, move options: Options) -> Engine needs { std.sys.Fs } fails { OcrError } {
+    let pack = load_pack(dir)?
+    open(move pack, move options)?
+}
+
+fn ms_between(t0: u64, t1: u64) -> f32 {
+    ((t1 - t0).to_f64() / 1_000_000.0f64).to_f32()
+}
+
+/// Read one page image (PNG or JPEG bytes) and return its text, tables and layout.
+pub fn read(engine: Engine, image: [u8]) -> Page fails { OcrError } {
+    let o = engine.options
+    let warnings: Vec<str> = Vec.new()
+    let timings: Vec<StageTiming> = Vec.new()
+    let t_start = std.perf.now_ns()
+
+    let raster0 = decode_image(image, o.max_pixels)?
+    let t_decode = std.perf.now_ns()
+    timings.push(StageTiming { stage: "decode", ms: ms_between(t_start, t_decode) })
+
+    let mut_raster = raster0
+    if o.deskew {
+        let (r, a) = deskew(move mut_raster)
+        mut_raster = r
+        if absf(a) >= 0.35f32 {
+            warnings.push("deskewed page by ${std.text.show(a)} degrees")
+        }
+    }
+    let raster = mut_raster
+    let t_pre = std.perf.now_ns()
+    timings.push(StageTiming { stage: "preprocess", ms: ms_between(t_decode, t_pre) })
+
+    let gray = raster.gray()
+    let detections = detect(raster, engine.det, engine.pack.manifest.det)?
+    // Group similar line widths so recognition batches share padding.
+    detections.sort_by { a, b =>
+        let wa = a.quad.width()
+        let wb = b.quad.width()
+        if wa + 8.0f32 < wb { .Less }
+        else if wb + 8.0f32 < wa { .Greater }
+        else if a.quad.top() < b.quad.top() { .Less }
+        else if a.quad.top() > b.quad.top() { .Greater }
+        else { .Equal }
+    }
+    let t_det = std.perf.now_ns()
+    timings.push(StageTiming { stage: "detect", ms: ms_between(t_pre, t_det) })
+
+    // Crop and straighten every detected region.
+    let crops: Vec<Raster> = Vec.with_capacity(detections.len())
+    let boxes: Vec<Quad> = Vec.with_capacity(detections.len())
+    for d in detections {
+        let q = d.quad
+        if q.width() >= 2.0f32 && q.height() >= 2.0f32 {
+            crops.push(crop_quad(raster, q))
+            boxes.push(q)
+        }
+    }
+    let recognized = recognize_crops(engine.rec, crops)?
+    let t_rec = std.perf.now_ns()
+    timings.push(StageTiming { stage: "recognize", ms: ms_between(t_det, t_rec) })
+
+    let lines: Vec<Line> = Vec.with_capacity(recognized.len())
+    let dropped = 0u64
+    let issue_count = 0u64
+    let idx = 0u64
+    while idx < recognized.len() {
+        let r = recognized[idx].clone()
+        let box = boxes[idx]
+        let latin_only_noise = !o.use_tamil() && !has_latin_or_digit(r.text)
+        if r.text.len() > 0u64 && r.confidence >= o.min_confidence && !latin_only_noise {
+            let script = if r.script is .English { classify_script(r.text) } else { r.script }
+            lines.push(Line { text: r.text.clone(), box, script, confidence: r.confidence })
+            if (script is .Tamil || script is .Mixed) && !is_tamil_valid(r.text) && issue_count < 20u64 {
+                for issue in tamil_issues(r.text) {
+                    if issue_count < 20u64 {
+                        warnings.push(issue.clone())
+                        issue_count += 1u64
+                    }
+                }
+            }
+        } else if r.text.len() > 0u64 {
+            dropped += 1u64
+        }
+        idx += 1u64
+    }
+    if dropped > 0u64 {
+        warnings.push("dropped ${dropped} low-confidence line(s)")
+    }
+
+    let tables: Vec<Table> = Vec.new()
+    let remaining: Vec<Line> = lines.clone()
+    if !(o.tables is .Off) && lines.len() > 0u64 {
+        let tr = extract_tables(gray, lines, o.tables)
+        for t in tr.tables { tables.push(t.clone()) }
+        for w in tr.warnings { warnings.push(w.clone()) }
+        // Keep remaining lines (tables consumed their matched lines).
+        remaining = tr.lines.clone()
+    }
+    let t_tables = std.perf.now_ns()
+    timings.push(StageTiming { stage: "tables", ms: ms_between(t_rec, t_tables) })
+
+    let blocks = layout_page(raster.w, raster.h, remaining, tables)
+    let t_layout = std.perf.now_ns()
+    timings.push(StageTiming { stage: "layout", ms: ms_between(t_tables, t_layout) })
+
+    Page { width: raster.w, height: raster.h, blocks, warnings, timings }
+}
+
+/// Count lines and cells in a page (useful for summaries and tests).
+pub fn page_stats(page: Page) -> (u64, u64, u64) {
+    let lines = 0u64
+    let tables = 0u64
+    let cells = 0u64
+    for b in page.blocks {
+        match b {
+            .Paragraph(ls) => { lines += ls.len() },
+            .Table(t) => { tables += 1u64; cells += t.cells.len() },
+        }
+    }
+    (lines, tables, cells)
+}

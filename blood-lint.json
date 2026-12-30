@@ -1,0 +1,3 @@
+{
+  "allow": ["needless_clone", "unwired_export"]
+}

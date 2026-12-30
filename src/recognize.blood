@@ -1,0 +1,198 @@
+namespace hemoglyph
+
+/// Decoded text from one crop.
+pub struct RecOutput {
+    pub text: str,
+    pub confidence: f32,
+    pub script: Script,
+}
+
+/// Loaded recognition sessions and their dictionaries. A missing session means
+/// that language was disabled on this engine.
+pub struct RecModels {
+    pub en: Option<Session>,
+    pub ta: Option<Session>,
+    pub en_spec: ModelSpec,
+    pub ta_spec: ModelSpec,
+    pub en_chars: Vec<str>,
+    pub ta_chars: Vec<str>,
+}
+
+/// Target width bucket for a crop, rounded up to a multiple of 32.
+pub fn rec_bucket_width(crop: Raster, spec: ModelSpec) -> u32 {
+    let ih = if spec.input_height == 0u32 { 48u32 } else { spec.input_height }
+    let iwmax = if spec.input_width == 0u32 { 3200u32 } else { spec.input_width }
+    let ratio = crop.w.to_f64() / crop.h.to_f64().max(1.0f64)
+    let tw = std.f64.ceil(ih.to_f64() * ratio).to_i64()
+    let w = rec_clamp_i64(tw, 1i64, iwmax.to_i64())
+    let bucket = ((w + 31i64) / 32i64) * 32i64
+    rec_clamp_i64(bucket, 32i64, iwmax.to_i64()).to_u32()
+}
+
+fn rec_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Decode one batch row of CTC logits. `chars` excludes the blank (index 0) and
+/// the trailing space symbol added by the PaddleOCR dictionary convention.
+pub fn ctc_decode(output: Tensor, batch: u64, chars: Vec<str>) -> RecOutput {
+    if output.shape.len() != 3u64 { return RecOutput { text: "", confidence: 0.0f32, script: .English } }
+    let n = output.shape[0u64]
+    let steps = output.shape[1u64]
+    let classes = output.shape[2u64]
+    if batch >= n || steps == 0u64 || classes == 0u64 { return RecOutput { text: "", confidence: 0.0f32, script: .English } }
+    let data = output.data
+    let text = ""
+    let mass = 0.0f32
+    let kept = 0u64
+    let prev = 0u64
+    let t = 0u64
+    while t < steps {
+        let base = (batch * steps + t) * classes
+        let best = 0u64
+        let best_v = data[base]
+        let c = 1u64
+        while c < classes {
+            let v = data[base + c]
+            if v > best_v {
+                best_v = v
+                best = c
+            }
+            c += 1u64
+        }
+        // Softmax confidence of the winning class.
+        // PaddleOCR recognition graphs end in Softmax, so the winning value
+        // is already a probability.
+        let prob = best_v
+        if best != prev {
+            if best != 0u64 {
+                if best == classes - 1u64 {
+                    text.push(" ")
+                } else {
+                    let ci = best - 1u64
+                    if ci < chars.len() {
+                        text.push(chars[ci])
+                    }
+                }
+                mass += prob
+                kept += 1u64
+            }
+        }
+        prev = best
+        t += 1u64
+    }
+    let conf = if kept == 0u64 { 0.0f32 } else { mass / kept.to_f32() }
+    let clean = clean_text(text)
+    let script = classify_script(clean)
+    RecOutput { text: clean, confidence: conf, script }
+}
+
+fn run_model_batch(session: Session, spec: ModelSpec, crops: [Raster], chars: Vec<str>, iw: u32) -> Vec<RecOutput> fails { OcrError } {
+    let out: Vec<RecOutput> = Vec.with_capacity(crops.len())
+    if crops.len() == 0u64 { return out }
+    let ih = if spec.input_height == 0u32 { 48u32 } else { spec.input_height }
+    let total = crops.len() * 3u64 * ih.to_u64() * iw.to_u64()
+    let data: Vec<f32> = Vec.with_capacity(total)
+    let i = 0u64
+    while i < crops.len() {
+        let one = rec_preprocess_width(crops[i], spec, iw)
+        for v in one.data { data.push(v) }
+        i += 1u64
+    }
+    let shape: Vec<u64> = [crops.len(), 3u64, ih.to_u64(), iw.to_u64()]
+    let tensor = Tensor { shape, data }
+    let pred = run(session, tensor)?
+    let row = 0u64
+    while row < crops.len() {
+        out.push(ctc_decode(pred, row, chars))
+        row += 1u64
+    }
+    out
+}
+
+/// Group crops into consecutive batches of up to `max_batch` with equal width bucket.
+fn run_model_bucketed(session: Session, spec: ModelSpec, crops: [Raster], chars: Vec<str>, max_batch: u64) -> Vec<RecOutput> fails { OcrError } {
+    let out: Vec<RecOutput> = Vec.with_capacity(crops.len())
+    let i = 0u64
+    while i < crops.len() {
+        let bucket = rec_bucket_width(crops[i], spec)
+        let group: Vec<Raster> = Vec.new()
+        group.push(crops[i].clone())
+        let j = i + 1u64
+        while j < crops.len() && group.len() < max_batch && rec_bucket_width(crops[j], spec) == bucket {
+            group.push(crops[j].clone())
+            j += 1u64
+        }
+        let partial = run_model_batch(session, spec, group.view_of(), chars, bucket)?
+        for r in move partial { out.push(r) }
+        i = j
+    }
+    out
+}
+
+/// Run the Tamil model where enabled, then fall back to English for lines that
+/// look Latin or have low confidence; pick the stronger reading.
+pub fn recognize_crops(rec: RecModels, crops: Vec<Raster>) -> Vec<RecOutput> fails { OcrError } {
+    let n = crops.len()
+    let out: Vec<RecOutput> = Vec.with_capacity(n)
+    if n == 0u64 { return out }
+    let has_ta = rec.ta is .Some
+    let has_en = rec.en is .Some
+    let ta_out: Vec<RecOutput> = Vec.new()
+    let en_out: Vec<RecOutput> = Vec.new()
+    if has_ta && has_en {
+        let ta_sess = match rec.ta { .Some(s) => s, .None => fail OcrError.Inference { what: "missing Tamil session" } }
+        let ta_res = run_model_bucketed(ta_sess, rec.ta_spec, crops.view_of(), rec.ta_chars, 8u64)?
+        for r in move ta_res { ta_out.push(r) }
+        // Only ask the English model where it can improve the reading.
+        let need: Vec<u64> = Vec.new()
+        let need_crops: Vec<Raster> = Vec.new()
+        let i = 0u64
+        while i < n {
+            let r = ta_out[i]
+            if looks_latin(r.text) || r.confidence < 0.75f32 || r.script is .English {
+                need.push(i)
+                need_crops.push(crops[i].clone())
+            }
+            i += 1u64
+        }
+        let en_sess = match rec.en { .Some(s) => s, .None => fail OcrError.Inference { what: "missing English session" } }
+        let en_res = run_model_bucketed(en_sess, rec.en_spec, need_crops.view_of(), rec.en_chars, 8u64)?
+        for r in move en_res { en_out.push(r) }
+        let map: Vec<i64> = Vec.filled(n, -1i64)
+        let m = 0u64
+        while m < need.len() {
+            map[need[m]] = m.to_i64()
+            m += 1u64
+        }
+        let j = 0u64
+        while j < n {
+            let te = ta_out[j].clone()
+            if map[j] >= 0i64 {
+                let en = en_out[map[j].to_u64()].clone()
+                let prefer_en = looks_latin(en.text) && (en.confidence >= te.confidence - 0.15f32 || te.script is .English)
+                if prefer_en && en.text.len() > 0u64 {
+                    out.push(en)
+                } else if te.confidence >= en.confidence || te.text.len() > 0u64 {
+                    out.push(te)
+                } else {
+                    out.push(en)
+                }
+            } else {
+                out.push(te)
+            }
+            j += 1u64
+        }
+    } else if has_ta {
+        let ta_sess = match rec.ta { .Some(s) => s, .None => fail OcrError.Inference { what: "missing Tamil session" } }
+        let res = run_model_bucketed(ta_sess, rec.ta_spec, crops.view_of(), rec.ta_chars, 8u64)?
+        for r in move res { out.push(r) }
+    } else if has_en {
+        let en_sess = match rec.en { .Some(s) => s, .None => fail OcrError.Inference { what: "missing English session" } }
+        let res = run_model_bucketed(en_sess, rec.en_spec, crops.view_of(), rec.en_chars, 8u64)?
+        for r in move res { out.push(r) }
+    } else {
+        fail OcrError.Inference { what: "no recognition language enabled" }
+    }
+    out
+}

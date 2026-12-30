@@ -1,0 +1,67 @@
+namespace hemoglyph
+
+test "read defaults" {
+    let o = parse_args(["read", "page.png"])?
+    assert o.cmd is .Read
+    assert o.input == "page.png"
+    assert o.lang is .Both
+    assert o.tables is .Auto
+    assert o.format is .Markdown
+    assert o.model_dir == "models"
+    assert o.deskew
+    assert o.min_confidence == 0.5f32
+    assert !o.quiet
+}
+
+test "read options in space and equals forms" {
+    let o = parse_args([
+        "read", "page.png", "--lang=ta", "--tables", "on", "--format=json",
+        "-o", "out.json", "--models", "pack", "--no-deskew", "--min-confidence=0.7",
+        "--threads", "2", "--quiet",
+    ])?
+    assert o.lang is .Ta
+    assert o.tables is .On
+    assert o.format is .Json
+    assert o.output == "out.json"
+    assert o.model_dir == "pack"
+    assert !o.deskew
+    assert o.min_confidence > 0.69f32 && o.min_confidence < 0.71f32
+    assert o.threads == 2u64
+    assert o.quiet
+}
+
+test "models command" {
+    let o = parse_args(["models", "models"])?
+    assert o.cmd is .Models
+    assert o.input == "models"
+}
+
+test "help and version" {
+    let h = parse_args(["--help"])?
+    assert h.help
+    let h2 = parse_args(["read", "-h"])?
+    assert h2.help
+    let v = parse_args(["--version"])?
+    assert v.version
+    assert usage().contains("hemoglyph read")
+}
+
+test "bad arguments fail with helpful messages" {
+    assert (try parse_args([])).is_err()
+    let r1 = try parse_args(["frobnicate", "x.png"])
+    assert r1.is_err() && (r1.err() ?? BadArgs { message: "" }).message.contains("frobnicate")
+    let r2 = try parse_args(["read"])
+    assert r2.is_err() && (r2.err() ?? BadArgs { message: "" }).message.contains("input")
+    let r3 = try parse_args(["read", "x.png", "--bogus"])
+    assert r3.is_err() && (r3.err() ?? BadArgs { message: "" }).message.contains("bogus")
+    let r4 = try parse_args(["read", "x.png", "--lang", "fr"])
+    assert r4.is_err()
+    let r5 = try parse_args(["read", "x.png", "--format", "pdf"])
+    assert r5.is_err()
+    let r6 = try parse_args(["read", "x.png", "--min-confidence", "2"])
+    assert r6.is_err()
+    let r7 = try parse_args(["read", "x.png", "--threads", "0"])
+    assert r7.is_err()
+    let r8 = try parse_args(["read", "a.png", "b.png"])
+    assert r8.is_err()
+}

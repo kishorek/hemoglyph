@@ -1,0 +1,515 @@
+namespace hemoglyph
+
+/// Result of the table stage: extracted tables, remaining non-table lines, warnings.
+pub struct TableResult {
+    pub tables: Vec<Table>,
+    pub lines: Vec<Line>,
+    pub warnings: Vec<str>,
+}
+
+@derive(Copy)
+struct RulingH {
+    y: f32,
+    x0: f32,
+    x1: f32,
+}
+
+@derive(Copy)
+struct RulingV {
+    x: f32,
+    y0: f32,
+    y1: f32,
+}
+
+@derive(Copy)
+struct Run {
+    pos: u32,
+    start: u32,
+    end: u32,
+}
+
+fn otsu_threshold(g: GrayImage) -> u8 {
+    let hist: Vec<u64> = Vec.filled(256u64, 0u64)
+    for v in g.gray { hist[v.to_u64()] += 1u64 }
+    let total = g.gray.len().to_f64()
+    if total <= 0.0f64 { return 150u8 }
+    let sum_all = 0.0f64
+    let i = 0u64
+    while i < 256u64 {
+        sum_all += i.to_f64() * hist[i].to_f64()
+        i += 1u64
+    }
+    let w_bg = 0.0f64
+    let sum_bg = 0.0f64
+    let best_var = -1.0f64
+    let best = 150i64
+    let t = 0u64
+    while t < 256u64 {
+        w_bg += hist[t].to_f64()
+        if w_bg <= 0.0f64 { t += 1u64; continue }
+        let w_fg = total - w_bg
+        if w_fg <= 0.0f64 { break }
+        sum_bg += t.to_f64() * hist[t].to_f64()
+        let m_bg = sum_bg / w_bg
+        let m_fg = (sum_all - sum_bg) / w_fg
+        let d = m_bg - m_fg
+        let var = w_bg * w_fg * d * d
+        if var > best_var {
+            best_var = var
+            best = t.to_i64()
+        }
+        t += 1u64
+    }
+    if best < 80i64 { 80i64.to_u8() } else if best > 200i64 { 200i64.to_u8() } else { best.to_u8() }
+}
+
+fn extract_h_runs(g: GrayImage, dark: [u8], min_len: u64) -> Vec<RulingH> {
+    let w = g.w.to_u64()
+    let h = g.h.to_u64()
+    let runs: Vec<Run> = Vec.new()
+    let y = 0u64
+    while y < h {
+        let x = 0u64
+        while x < w {
+            if dark[y * w + x] != 0u8 {
+                let start = x
+                while x < w && dark[y * w + x] != 0u8 { x += 1u64 }
+                if x - start >= min_len {
+                    runs.push(Run { pos: y.to_u32(), start: start.to_u32(), end: x.to_u32() })
+                }
+            } else { x += 1u64 }
+        }
+        y += 1u64
+    }
+    // Merge runs on neighbouring rows that overlap horizontally.
+    let out: Vec<RulingH> = Vec.new()
+    runs.sort_by { a, b =>
+        if a.pos < b.pos { .Less } else if a.pos > b.pos { .Greater }
+        else if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal }
+    }
+    let i = 0u64
+    while i < runs.len() {
+        let r = runs[i]
+        let mut_y0 = r.pos.to_f64()
+        let mut_y1 = mut_y0
+        let mut_x0 = r.start.to_f64()
+        let mut_x1 = r.end.to_f64()
+        let mut_n = 1.0f64
+        let j = i + 1u64
+        while j < runs.len() {
+            let n = runs[j]
+            let ny = n.pos.to_f64()
+            let n0 = n.start.to_f64()
+            let n1 = n.end.to_f64()
+            let rows_close = ny - mut_y1 <= 2.5f64
+            let overlap = n0 <= mut_x1 + 2.0f64 && n1 >= mut_x0 - 2.0f64
+            if rows_close && overlap {
+                mut_y0 = (mut_y0 * mut_n + ny) / (mut_n + 1.0f64)
+                mut_y1 = ny
+                mut_n += 1.0f64
+                if n0 < mut_x0 { mut_x0 = n0 }
+                if n1 > mut_x1 { mut_x1 = n1 }
+                j += 1u64
+            } else if ny - mut_y1 > 2.5f64 { break }
+            else { j += 1u64 }
+        }
+        out.push(RulingH { y: mut_y0.to_f32(), x0: mut_x0.to_f32(), x1: mut_x1.to_f32() })
+        i = j
+    }
+    out
+}
+
+fn extract_v_runs(g: GrayImage, dark: [u8], min_len: u64) -> Vec<RulingV> {
+    let w = g.w.to_u64()
+    let h = g.h.to_u64()
+    let runs: Vec<Run> = Vec.new()
+    let x = 0u64
+    while x < w {
+        let y = 0u64
+        while y < h {
+            if dark[y * w + x] != 0u8 {
+                let start = y
+                while y < h && dark[y * w + x] != 0u8 { y += 1u64 }
+                if y - start >= min_len {
+                    runs.push(Run { pos: x.to_u32(), start: start.to_u32(), end: y.to_u32() })
+                }
+            } else { y += 1u64 }
+        }
+        x += 1u64
+    }
+    let out: Vec<RulingV> = Vec.new()
+    runs.sort_by { a, b =>
+        if a.pos < b.pos { .Less } else if a.pos > b.pos { .Greater }
+        else if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal }
+    }
+    let i = 0u64
+    while i < runs.len() {
+        let r = runs[i]
+        let mut_x0 = r.pos.to_f64()
+        let mut_x1 = mut_x0
+        let mut_y0 = r.start.to_f64()
+        let mut_y1 = r.end.to_f64()
+        let mut_n = 1.0f64
+        let j = i + 1u64
+        while j < runs.len() {
+            let n = runs[j]
+            let nx = n.pos.to_f64()
+            let n0 = n.start.to_f64()
+            let n1 = n.end.to_f64()
+            let cols_close = nx - mut_x1 <= 2.5f64
+            let overlap = n0 <= mut_y1 + 2.0f64 && n1 >= mut_y0 - 2.0f64
+            if cols_close && overlap {
+                mut_x0 = (mut_x0 * mut_n + nx) / (mut_n + 1.0f64)
+                mut_x1 = nx
+                mut_n += 1.0f64
+                if n0 < mut_y0 { mut_y0 = n0 }
+                if n1 > mut_y1 { mut_y1 = n1 }
+                j += 1u64
+            } else if nx - mut_x1 > 2.5f64 { break }
+            else { j += 1u64 }
+        }
+        out.push(RulingV { x: mut_x0.to_f32(), y0: mut_y0.to_f32(), y1: mut_y1.to_f32() })
+        i = j
+    }
+    out
+}
+
+fn h_intersects_v(h: RulingH, v: RulingV, tol: f32) -> bool {
+    v.x >= h.x0 - tol && v.x <= h.x1 + tol && h.y >= v.y0 - tol && h.y <= v.y1 + tol
+}
+
+fn unique_sorted_f32(mut values: Vec<f32>, tol: f32) -> Vec<f32> {
+    values.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<f32> = Vec.new()
+    for v in values {
+        if out.len() == 0u64 || absf(v - out[out.len() - 1u64]) > tol {
+            out.push(v)
+        }
+    }
+    out
+}
+
+fn has_h_at(ys: [f32], y: f32, tol: f32) -> bool {
+    for v in ys {
+        if absf(v - y) <= tol { return true }
+    }
+    false
+}
+
+fn seg_covered_h(hs: [RulingH], y: f32, x0: f32, x1: f32, tol: f32) -> bool {
+    let span = x1 - x0
+    if span <= 0.0f32 { return true }
+    for h in hs {
+        if absf(h.y - y) <= tol {
+            let lo = maxf(h.x0, x0)
+            let hi = minf(h.x1, x1)
+            if hi - lo >= 0.55f32 * span { return true }
+        }
+    }
+    false
+}
+
+fn seg_covered_v(vs: [RulingV], x: f32, y0: f32, y1: f32, tol: f32) -> bool {
+    let span = y1 - y0
+    if span <= 0.0f32 { return true }
+    for v in vs {
+        if absf(v.x - x) <= tol {
+            let lo = maxf(v.y0, y0)
+            let hi = minf(v.y1, y1)
+            if hi - lo >= 0.55f32 * span { return true }
+        }
+    }
+    false
+}
+
+fn uf_find(parent: Vec<u64>, x: u64) -> u64 {
+    let r = x
+    while parent[r] != r { r = parent[r] }
+    r
+}
+
+fn uf_union(mut parent: Vec<u64>, a: u64, b: u64) {
+    let ra = uf_find(parent, a)
+    let rb = uf_find(parent, b)
+    if ra != rb {
+        if ra < rb { parent[rb] = ra } else { parent[ra] = rb }
+    }
+}
+
+struct CellSpan {
+    row: u32,
+    col: u32,
+    row_span: u32,
+    col_span: u32,
+    box: Quad,
+    lines: Vec<Line>,
+}
+
+struct TableBuild {
+    table: Table,
+    consumed: Vec<u64>,
+}
+
+/// Build one table from a set of horizontal and vertical rulings.
+fn build_table(hs: Vec<RulingH>, vs: Vec<RulingV>, lines: [Line], line_used: [u8]) -> Option<TableBuild> {
+    let ys_raw: Vec<f32> = Vec.with_capacity(hs.len())
+    for h in hs { ys_raw.push(h.y) }
+    let xs_raw: Vec<f32> = Vec.with_capacity(vs.len())
+    for v in vs { xs_raw.push(v.x) }
+    let ys = unique_sorted_f32(mut ys_raw, 4.0f32)
+    let xs = unique_sorted_f32(mut xs_raw, 4.0f32)
+    if ys.len() < 3u64 || xs.len() < 3u64 { return .None }
+    let rows = ys.len() - 1u64
+    let cols = xs.len() - 1u64
+    let n = rows * cols
+    if n == 0u64 || n > 10_000u64 { return .None }
+    let parent: Vec<u64> = Vec.filled(n, 0u64)
+    let i = 0u64
+    while i < n { parent[i] = i; i += 1u64 }
+    // Merge atomic cells across edges where no ruling separates them.
+    let r = 0u64
+    while r < rows {
+        let c = 0u64
+        while c < cols {
+            let cur = r * cols + c
+            if c + 1u64 < cols {
+                let sep_x = xs[c + 1u64]
+                if !seg_covered_v(vs.view_of(), sep_x, ys[r], ys[r + 1u64], 4.0f32) {
+                    uf_union(mut parent, cur, cur + 1u64)
+                }
+            }
+            if r + 1u64 < rows {
+                let sep_y = ys[r + 1u64]
+                if !seg_covered_h(hs.view_of(), sep_y, xs[c], xs[c + 1u64], 4.0f32) {
+                    uf_union(mut parent, cur, cur + cols)
+                }
+            }
+            c += 1u64
+        }
+        r += 1u64
+    }
+    // Collect components and their bounding grid rectangles.
+    let comps: Vec<CellSpan> = Vec.new()
+    let root_to_idx: Map<u64, u64> = Map.new()
+    let k = 0u64
+    while k < n {
+        let rr = k / cols
+        let cc = k % cols
+        let root = uf_find(parent, k)
+        if root_to_idx.lookup(root) is .Some(idx) {
+            let sp = comps[idx].clone()
+            let nr = if rr < sp.row.to_u64() { rr } else { sp.row.to_u64() }
+            let nc = if cc < sp.col.to_u64() { cc } else { sp.col.to_u64() }
+            let er = rr + 1u64
+            let ec = cc + 1u64
+            let or = sp.row.to_u64() + sp.row_span.to_u64()
+            let oc = sp.col.to_u64() + sp.col_span.to_u64()
+            let mr = if er > or { er } else { or }
+            let mc = if ec > oc { ec } else { oc }
+            comps[idx] = CellSpan {
+                row: nr.to_u32(), col: nc.to_u32(),
+                row_span: (mr - nr).to_u32(), col_span: (mc - nc).to_u32(),
+                box: Quad.rect(xs[nc], ys[nr], xs[mc], ys[mr]),
+                lines: [],
+            }
+        } else {
+            let idx = comps.len()
+            root_to_idx.insert(root, idx)
+            comps.push(CellSpan {
+                row: rr.to_u32(), col: cc.to_u32(), row_span: 1u32, col_span: 1u32,
+                box: Quad.rect(xs[cc], ys[rr], xs[cc + 1u64], ys[rr + 1u64]),
+                lines: [],
+            })
+        }
+        k += 1u64
+    }
+    // Every component must be a solid rectangle, and the grid covered exactly once.
+    let cover: Vec<u8> = Vec.filled(n, 0u8)
+    for sp in comps {
+        if sp.row_span.to_u64() * sp.col_span.to_u64() == 0u64 { return .None }
+        let cnt = 0u64
+        let r0 = sp.row.to_u64()
+        let c0 = sp.col.to_u64()
+        let r1 = r0 + sp.row_span.to_u64()
+        let c1 = c0 + sp.col_span.to_u64()
+        if r1 > rows || c1 > cols { return .None }
+        let rr = r0
+        while rr < r1 {
+            let cc = c0
+            while cc < c1 {
+                let at = rr * cols + cc
+                if cover[at] != 0u8 { return .None }
+                cover[at] = 1u8
+                cnt += 1u64
+                cc += 1u64
+            }
+            rr += 1u64
+        }
+        if cnt != sp.row_span.to_u64() * sp.col_span.to_u64() { return .None }
+    }
+    for v in cover { if v == 0u8 { return .None } }
+    // Assign lines to the cell with the largest overlap.
+    let consumed: Vec<u64> = Vec.new()
+    let tbox = Quad.rect(xs[0u64], ys[0u64], xs[cols], ys[rows])
+    let li = 0u64
+    while li < lines.len() {
+        if line_used[li] != 0u8 { li += 1u64; continue }
+        let line = lines[li].clone()
+        let inside = absf(line.box.center_x() - tbox.center_x()) <= tbox.width() * 0.5f32 + line.box.width() * 0.5f32
+            && absf(line.box.center_y() - tbox.center_y()) <= tbox.height() * 0.5f32 + line.box.height() * 0.5f32
+        if inside {
+            let best = -1i64
+            let best_area = 0.0f32
+            let ci = 0u64
+            while ci < comps.len() {
+                let ov = comps[ci].box.overlap_area(line.box)
+                if ov > best_area {
+                    best_area = ov
+                    best = ci.to_i64()
+                }
+                ci += 1u64
+            }
+            if best >= 0i64 {
+                let idx = best.to_u64()
+                let old = comps[idx].clone()
+                let new_lines = old.lines.clone()
+                new_lines.push(line)
+                comps[idx] = CellSpan {
+                    row: old.row, col: old.col, row_span: old.row_span, col_span: old.col_span,
+                    box: old.box, lines: new_lines,
+                }
+                consumed.push(li)
+            }
+        }
+        li += 1u64
+    }
+    let mut_matched = 0u64
+    for c in comps { if c.lines.len() > 0u64 { mut_matched += 1u64 } }
+    if mut_matched == 0u64 { return .None }
+    let cells: Vec<Cell> = Vec.with_capacity(comps.len())
+    for c in comps {
+        let text = ""
+        let conf_sum = 0.0f32
+        let cnt = 0u64
+        for l in c.lines {
+            if text.len() > 0u64 { text.push(" ") }
+            text.push(l.text)
+            conf_sum += l.confidence
+            cnt += 1u64
+        }
+        let conf = if cnt == 0u64 { 0.0f32 } else { conf_sum / cnt.to_f32() }
+        cells.push(Cell {
+            row: c.row, col: c.col, row_span: c.row_span, col_span: c.col_span,
+            box: c.box, text: clean_text(text), confidence: conf,
+        })
+    }
+    cells.sort_by { a, b =>
+        if a.row != b.row { a.row.cmp(b.row) }
+        else { a.col.cmp(b.col) }
+    }
+    let table = Table { rows: rows.to_u32(), cols: cols.to_u32(), cells, box: tbox }
+    .Some(TableBuild { table, consumed })
+}
+
+/// Detect ruled tables from horizontal and vertical lines, assign lines to cells,
+/// and return non-table lines untouched. Borderless tables are not supported by
+/// this build; see PHASE0.md for the runtime gate result.
+pub fn extract_tables(gray: GrayImage, lines: Vec<Line>, mode: TableMode) -> TableResult {
+    let result = TableResult { tables: [], lines: lines.clone(), warnings: [] }
+    if mode is .Off { return result }
+    let w = gray.w.to_u64()
+    let h = gray.h.to_u64()
+    if w < 32u64 || h < 32u64 { return result }
+    let th = otsu_threshold(gray)
+    let dark: Vec<u8> = Vec.with_capacity(w * h)
+    for v in gray.gray {
+        dark.push(if v <= th { 1u8 } else { 0u8 })
+    }
+    let min_h = table_max_u64(24u64, w / 25u64)
+    let min_v = table_max_u64(24u64, h / 25u64)
+    let hs_all = extract_h_runs(gray, dark.view_of(), min_h)
+    let vs_all = extract_v_runs(gray, dark.view_of(), min_v)
+    if hs_all.len() < 2u64 || vs_all.len() < 2u64 {
+        if mode is .On {
+            result.warnings.push("no ruled table found; borderless table model is unavailable in this build")
+        }
+        return result
+    }
+    // Connected components of intersecting rulings.
+    let nh = hs_all.len()
+    let nv = vs_all.len()
+    let parent: Vec<u64> = Vec.filled(nh + nv, 0u64)
+    let i = 0u64
+    while i < nh + nv { parent[i] = i; i += 1u64 }
+    let hi = 0u64
+    while hi < nh {
+        let vi = 0u64
+        while vi < nv {
+            if h_intersects_v(hs_all[hi], vs_all[vi], 4.0f32) {
+                uf_union(mut parent, hi, nh + vi)
+            }
+            vi += 1u64
+        }
+        hi += 1u64
+    }
+    let group_ids: Map<u64, u64> = Map.new()
+    let group_hs: Vec<Vec<RulingH>> = Vec.new()
+    let group_vs: Vec<Vec<RulingV>> = Vec.new()
+    let hgi = 0u64
+    while hgi < nh {
+        let root = uf_find(parent, hgi)
+        let idx = if group_ids.lookup(root) is .Some(v) { v } else {
+            let new_idx = group_hs.len()
+            group_ids.insert(root, new_idx)
+            group_hs.push(Vec.new())
+            group_vs.push(Vec.new())
+            new_idx
+        }
+        group_hs[idx].push(hs_all[hgi])
+        hgi += 1u64
+    }
+    let vgi = 0u64
+    while vgi < nv {
+        let root = uf_find(parent, nh + vgi)
+        if group_ids.lookup(root) is .Some(idx) {
+            group_vs[idx].push(vs_all[vgi])
+        }
+        vgi += 1u64
+    }
+    let line_used: Vec<u8> = Vec.filled(lines.len(), 0u8)
+    let tables: Vec<Table> = Vec.new()
+    let warnings: Vec<str> = Vec.new()
+    let gi = 0u64
+    while gi < group_hs.len() {
+        let hs = group_hs[gi]
+        let vs = group_vs[gi]
+        if hs.len() >= 2u64 && vs.len() >= 2u64 {
+            if build_table(hs, vs, lines.view_of(), line_used.view_of()) is .Some(tb) {
+                // Re-run assignment with the shared consumption mask: simply append
+                // consumed indices from this region by re-matching lines.
+                let consumed = tb.consumed
+                for c in consumed { line_used[c] = 1u8 }
+                tables.push(tb.table)
+            }
+        }
+        gi += 1u64
+    }
+    if tables.len() == 0u64 {
+        if mode is .On {
+            warnings.push("ruling lines did not form a valid table; returning text without a table")
+        }
+        result.warnings = warnings
+        return result
+    }
+    let remaining: Vec<Line> = Vec.new()
+    let li = 0u64
+    while li < lines.len() {
+        if line_used[li] == 0u8 { remaining.push(lines[li].clone()) }
+        li += 1u64
+    }
+    TableResult { tables, lines: remaining, warnings }
+}
+
+fn table_max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}

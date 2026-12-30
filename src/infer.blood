@@ -1,0 +1,247 @@
+namespace hemoglyph
+
+/// Dense row-major float tensor crossing the runtime boundary.
+pub struct Tensor {
+    pub shape: Vec<u64>,
+    pub data: Vec<f32>,
+}
+
+pub fn Tensor.new(move shape: Vec<u64>, move data: Vec<f32>) -> Tensor {
+    Tensor { shape, data }
+}
+
+pub fn Tensor.rank(t: Tensor) -> u64 {
+    t.shape.len()
+}
+
+pub fn Tensor.numel(t: Tensor) -> u64 {
+    let n = 1u64
+    for d in t.shape { n = n * d }
+    n
+}
+
+pub struct NamedTensor {
+    pub name: str,
+    pub tensor: Tensor,
+}
+
+/// A loaded ONNX session. Only this module knows which runtime executes it.
+pub struct Session {
+    priv inner: onnxrt.InferenceSession,
+    priv input_name: str,
+    priv output_names: Vec<str>,
+}
+
+/// Name of the inference runtime linked into this build.
+pub fn runtime_name() -> str {
+    "onnxrt-blood 0.2.0"
+}
+
+/// Load a model from bytes. No filesystem access is required.
+pub fn load(model: [u8]) -> Session fails { OcrError } {
+    let inner = onnxrt.InferenceSession.from_bytes(model) catch {
+        onnxrt.Error { message } => fail OcrError.ModelInvalid { what: message },
+    }
+    let inputs = inner.inputs()
+    if inputs.len() == 0u64 {
+        fail OcrError.ModelInvalid { what: "model has no inputs" }
+    }
+    let input_name = inputs[0u64].name.clone()
+    let names: Vec<str> = Vec.with_capacity(inner.outputs().len())
+    for o in inner.outputs() { names.push(o.name.clone()) }
+    if names.len() == 0u64 {
+        fail OcrError.ModelInvalid { what: "model has no outputs" }
+    }
+    Session { inner, input_name, output_names: names }
+}
+
+priv fn to_inner(t: Tensor) -> onnxrt.Tensor fails { OcrError } {
+    onnxrt.Tensor.from_f32(t.shape.clone(), t.data.view_of()) catch {
+        onnxrt.Error { message } => fail OcrError.Inference { what: message },
+    }
+}
+
+priv fn from_inner(t: onnxrt.Tensor) -> Tensor fails { OcrError } {
+    let data = t.to_f32() catch {
+        onnxrt.Error { message } => fail OcrError.Inference { what: message },
+    }
+    let shape: Vec<u64> = Vec.with_capacity(t.shape().len())
+    for d in t.shape() { shape.push(d) }
+    Tensor { shape, data }
+}
+
+/// Run one input tensor and return every model output in declaration order.
+pub fn run_all(session: Session, x: Tensor) -> Vec<NamedTensor> fails { OcrError } {
+    let feeds: Map<str, onnxrt.Tensor> = Map.new()
+    feeds.insert(session.input_name.clone(), to_inner(x)?)
+    let results = session.inner.run(move feeds) catch {
+        onnxrt.Error { message } => fail OcrError.Inference { what: message },
+    }
+    let out: Vec<NamedTensor> = Vec.with_capacity(session.output_names.len())
+    for name in session.output_names {
+        match results.get_view(name.clone()) {
+            .Some(v) => out.push(NamedTensor { name: name.clone(), tensor: from_inner(v.to_owned())? }),
+            .None => fail OcrError.Inference { what: "model did not produce output \"$name\"" },
+        }
+    }
+    out
+}
+
+/// Run one input tensor and return the first declared output.
+pub fn run(session: Session, x: Tensor) -> Tensor fails { OcrError } {
+    let all = run_all(session, x)?
+    if all.len() == 0u64 { fail OcrError.Inference { what: "model produced no outputs" } }
+    all[0u64].tensor.clone()
+}
+
+/// Release a session. The runtime frees buffers when its value is dropped.
+pub fn close(session: Session) -> () {
+    let _ = session
+}
+
+pub fn Session.input_shape(session: Session) -> Vec<i64> {
+    let info = session.inner.inputs()[0u64]
+    info.dims.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Model pack: manifest, checksums, character dictionaries
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct ModelSpec {
+    pub file: str
+    pub blake3: str
+    pub chars: str
+    pub license: str
+    pub input_height: u32
+    pub input_width: u32
+    pub mean: Vec<f64>
+    pub std: Vec<f64>
+    pub scale: f64
+    pub thresh: f64
+    pub box_thresh: f64
+    pub unclip_ratio: f64
+    pub limit_side_len: u32
+}
+
+@derive(std.Json)
+pub struct Manifest {
+    pub name: str
+    pub version: str
+    pub license: str
+    pub source: str
+    pub det: ModelSpec
+    pub rec_en: ModelSpec
+    pub rec_ta: ModelSpec
+    pub table: ModelSpec
+}
+
+pub struct ModelPack {
+    pub root: str
+    pub manifest: Manifest,
+    pub en_chars: Vec<str>,
+    pub ta_chars: Vec<str>,
+}
+
+fn hex_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let hi = (b >> 4u8).to_u64()
+        let lo = (b & 0x0Fu8).to_u64()
+        out.push(digits[hi..hi + 1u64])
+        out.push(digits[lo..lo + 1u64])
+    }
+    out
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { OcrError } {
+    match (try std.sys.Fs.read(path)) {
+        .Ok(v) => v,
+        .Err(e) => fail OcrError.ModelMissing { name: path.clone() },
+    }
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { OcrError } {
+    let bytes = read_bytes(path)?
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => fail OcrError.ModelInvalid { what: "file is not valid UTF-8: $path" },
+    }
+}
+
+/// Parse one-character-per-line dictionary text, dropping empty trailing lines.
+pub fn chars_from_text(text: str) -> Vec<str> {
+    let chars: Vec<str> = Vec.new()
+    for line in text.lines() {
+        if !line.is_empty() {
+            let c = line.clone()
+            chars.push(c)
+        }
+    }
+    chars
+}
+
+/// Load `chars.txt`: one character per line, without the CTC blank or trailing space.
+pub fn load_chars(pack_root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { OcrError } {
+    if name.is_empty() { return [] }
+    let path = std.path.join(pack_root, name)
+    let text = read_text(path)?
+    chars_from_text(text)
+}
+
+/// Parse and validate a model pack manifest.
+pub fn parse_manifest(manifest_text: str) -> Manifest fails { OcrError } {
+    let manifest = std.json.decode<Manifest>(manifest_text) catch {
+        std.json.Bad { .. } => fail OcrError.ModelInvalid { what: "manifest.json is not valid" },
+    }
+    if manifest.det.mean.len() != 3u64 || manifest.det.std.len() != 3u64 {
+        fail OcrError.ModelInvalid { what: "det means/std must have three channels" }
+    }
+    manifest
+}
+
+/// Load a model pack folder and read its manifest and character lists.
+/// Model weights stay on disk and are verified and loaded on first use.
+pub fn load_pack(dir: str) -> ModelPack needs { std.sys.Fs } fails { OcrError } {
+    let manifest_path = std.path.join(dir, "manifest.json")
+    let manifest_text = read_text(manifest_path)?
+    let manifest = parse_manifest(manifest_text)?
+    let en_chars = load_chars(dir, manifest.rec_en.chars)?
+    let ta_chars = load_chars(dir, manifest.rec_ta.chars)?
+    ModelPack { root: dir.clone(), manifest, en_chars, ta_chars }
+}
+
+/// Verify model bytes against the manifest checksum.
+pub fn verify_model_bytes(spec: ModelSpec, bytes: [u8]) -> () fails { OcrError } {
+    if !spec.blake3.is_empty() {
+        let digest = std.hash.blake3(bytes)
+        let got = hex_of(digest)
+        if got != spec.blake3 {
+            fail OcrError.ModelInvalid { what: "checksum mismatch for ${spec.file}" }
+        }
+    }
+}
+
+/// Verify a model's BLAKE3 checksum and return its bytes.
+pub fn read_model(pack: ModelPack, spec: ModelSpec) -> Vec<u8> needs { std.sys.Fs } fails { OcrError } {
+    let path = std.path.join(pack.root, spec.file)
+    let bytes = read_bytes(path.clone())?
+    verify_model_bytes(spec, bytes.view_of())?
+    bytes
+}
+
+/// Load and verify one model role.
+pub fn load_role(pack: ModelPack, role: str) -> Session needs { std.sys.Fs } fails { OcrError } {
+    let spec = pack.spec_for(role)?
+    let bytes = read_model(pack, spec)?
+    load(bytes)?
+}
+
+pub fn ModelPack.spec_for(pack: ModelPack, role: str) -> ModelSpec fails { OcrError } {
+    if role == "det" { pack.manifest.det.clone() }
+    else if role == "rec_en" { pack.manifest.rec_en.clone() }
+    else if role == "rec_ta" { pack.manifest.rec_ta.clone() }
+    else if role == "table" { pack.manifest.table.clone() }
+    else { fail OcrError.ModelMissing { name: role.clone() } }
+}

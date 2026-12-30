@@ -1,0 +1,274 @@
+namespace hemoglyph
+
+/// A point in page pixel coordinates (origin at top-left).
+@derive(Copy, Show)
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Four corners of a text region, clockwise from top-left.
+@derive(Copy)
+pub struct Quad {
+    pub a: Point,
+    pub b: Point,
+    pub c: Point,
+    pub d: Point,
+}
+
+/// The writing system(s) a line appears to use.
+@derive(Copy, Eq, Show)
+pub enum Script {
+    English,
+    Tamil,
+    Mixed,
+}
+
+/// One recognised text line in page coordinates.
+pub struct Line {
+    pub text: str,
+    pub box: Quad,
+    pub script: Script,
+    pub confidence: f32,
+}
+
+/// One table cell with its grid position and optional span.
+pub struct Cell {
+    pub row: u32,
+    pub col: u32,
+    pub row_span: u32,
+    pub col_span: u32,
+    pub box: Quad,
+    pub text: str,
+    pub confidence: f32,
+}
+
+/// A table in page coordinates. `cells` covers the logical grid exactly once.
+pub struct Table {
+    pub rows: u32,
+    pub cols: u32,
+    pub cells: Vec<Cell>,
+    pub box: Quad,
+}
+
+/// Top-level page content in reading order.
+pub enum Block {
+    Paragraph(Vec<Line>),
+    Table(Table),
+}
+
+/// Result of reading one page.
+pub struct Page {
+    pub width: u32,
+    pub height: u32,
+    pub blocks: Vec<Block>,
+    pub warnings: Vec<str>,
+    pub timings: Vec<StageTiming> = [],
+}
+
+/// Wall time for one pipeline stage, in milliseconds.
+pub struct StageTiming {
+    pub stage: str,
+    pub ms: f32,
+}
+
+/// Typed failures returned by the OCR API.
+pub enum OcrError {
+    BadImage,
+    ImageTooLarge { width: u32, height: u32 },
+    ModelMissing { name: str },
+    ModelInvalid { what: str },
+    Inference { what: str },
+    Cancelled,
+}
+
+pub fn OcrError.message(e: OcrError) -> str {
+    match e {
+        .BadImage => "input is not a supported PNG or JPEG image",
+        .ImageTooLarge { width, height } => "image ${width}x${height} exceeds the pixel limit",
+        .ModelMissing { name } => "model pack is missing \"$name\"",
+        .ModelInvalid { what } => "invalid model pack: $what",
+        .Inference { what } => "inference failed: $what",
+        .Cancelled => "operation cancelled",
+    }
+}
+
+/// Languages to recognise.
+@derive(Copy, Eq, Show)
+pub enum Lang {
+    En,
+    Ta,
+    Both,
+}
+
+/// Table handling mode.
+@derive(Copy, Eq, Show)
+pub enum TableMode {
+    Off,
+    Auto,
+    On,
+}
+
+/// Engine options. `threads = 0` means one thread; values above one request a pool.
+pub struct Options {
+    pub lang: Lang = .Both,
+    pub tables: TableMode = .Auto,
+    pub deskew: bool = true,
+    pub max_pixels: u64 = 32_000_000,
+    pub min_confidence: f32 = 0.5,
+    pub threads: u64 = 1,
+    pub model_dir: str = "models",
+}
+
+pub fn Options.default() -> Options {
+    Options {}
+}
+
+pub fn Options.use_english(o: Options) -> bool {
+    o.lang is .En || o.lang is .Both
+}
+
+pub fn Options.use_tamil(o: Options) -> bool {
+    o.lang is .Ta || o.lang is .Both
+}
+
+pub fn minf(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+pub fn maxf(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn absf(a: f32) -> f32 {
+    if a < 0.0f32 { 0.0f32 - a } else { a }
+}
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    maxf(lo, minf(hi, x))
+}
+
+pub fn Point.new(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+pub fn Quad.new(a: Point, b: Point, c: Point, d: Point) -> Quad {
+    Quad { a, b, c, d }
+}
+
+/// Axis-aligned rectangle from corners `(x0, y0)` and `(x1, y1)`.
+pub fn Quad.rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Quad {
+    Quad {
+        a: Point { x: x0, y: y0 },
+        b: Point { x: x1, y: y0 },
+        c: Point { x: x1, y: y1 },
+        d: Point { x: x0, y: y1 },
+    }
+}
+
+pub fn Quad.left(q: Quad) -> f32 {
+    minf(minf(q.a.x, q.b.x), minf(q.c.x, q.d.x))
+}
+
+pub fn Quad.top(q: Quad) -> f32 {
+    minf(minf(q.a.y, q.b.y), minf(q.c.y, q.d.y))
+}
+
+pub fn Quad.right(q: Quad) -> f32 {
+    maxf(maxf(q.a.x, q.b.x), maxf(q.c.x, q.d.x))
+}
+
+pub fn Quad.bottom(q: Quad) -> f32 {
+    maxf(maxf(q.a.y, q.b.y), maxf(q.c.y, q.d.y))
+}
+
+pub fn Quad.width(q: Quad) -> f32 {
+    q.right() - q.left()
+}
+
+pub fn Quad.height(q: Quad) -> f32 {
+    q.bottom() - q.top()
+}
+
+pub fn Quad.center_x(q: Quad) -> f32 {
+    0.5f32 * (q.left() + q.right())
+}
+
+pub fn Quad.center_y(q: Quad) -> f32 {
+    0.5f32 * (q.top() + q.bottom())
+}
+
+pub fn Quad.area(q: Quad) -> f32 {
+    q.width() * q.height()
+}
+
+pub fn Quad.expand(q: Quad, dx: f32, dy: f32) -> Quad {
+    Quad.rect(q.left() - dx, q.top() - dy, q.right() + dx, q.bottom() + dy)
+}
+
+pub fn Quad.clamp_to(q: Quad, width: u32, height: u32) -> Quad {
+    let w = width.to_f32()
+    let h = height.to_f32()
+    Quad.rect(clampf(q.left(), 0.0f32, w), clampf(q.top(), 0.0f32, h), clampf(q.right(), 0.0f32, w), clampf(q.bottom(), 0.0f32, h))
+}
+
+pub fn Quad.intersection(a: Quad, b: Quad) -> Quad {
+    let x0 = maxf(a.left(), b.left())
+    let y0 = maxf(a.top(), b.top())
+    let x1 = minf(a.right(), b.right())
+    let y1 = minf(a.bottom(), b.bottom())
+    if x1 <= x0 || y1 <= y0 { return Quad.rect(x0, y0, x0, y0) }
+    Quad.rect(x0, y0, x1, y1)
+}
+
+pub fn Quad.overlap_area(a: Quad, b: Quad) -> f32 {
+    let r = a.intersection(b)
+    r.area()
+}
+
+pub fn Quad.contains(q: Quad, x: f32, y: f32) -> bool {
+    x >= q.left() && x <= q.right() && y >= q.top() && y <= q.bottom()
+}
+
+/// Union bounding box of two quads.
+pub fn Quad.union(a: Quad, b: Quad) -> Quad {
+    Quad.rect(minf(a.left(), b.left()), minf(a.top(), b.top()), maxf(a.right(), b.right()), maxf(a.bottom(), b.bottom()))
+}
+
+/// Intersection-over-union of the axis-aligned bounding boxes.
+pub fn Quad.iou(a: Quad, b: Quad) -> f32 {
+    let inter = a.overlap_area(b)
+    if inter <= 0.0f32 { return 0.0f32 }
+    let total = a.area() + b.area() - inter
+    if total <= 0.0f32 { 0.0f32 } else { inter / total }
+}
+
+/// Convert a float coordinate to the nearest integer pixel, clamped at zero.
+pub fn f32_to_px(v: f32) -> i64 {
+    if v <= 0.0f32 { return 0i64 }
+    v.to_i64()
+}
+
+/// Parse a comma-separated language list such as `ta,en`, `en`, or `ta`.
+pub fn parse_lang(text: str) -> Result<Lang, str> {
+    let en = false
+    let ta = false
+    for raw in text.split(",") {
+        let part = std.text.ascii_lower_str(raw.trim())
+        if part == "en" || part == "eng" || part == "english" { en = true }
+        else if part == "ta" || part == "tam" || part == "tamil" { ta = true }
+        else if part.len() > 0u64 { return .Err("unknown language \"${raw.trim()}\" (use en, ta, or ta,en)") }
+    }
+    if en && ta { .Ok(.Both) }
+    else if ta { .Ok(.Ta) }
+    else if en { .Ok(.En) }
+    else { .Err("no language selected (use en, ta, or ta,en)") }
+}
+
+pub fn parse_table_mode(text: str) -> Result<TableMode, str> {
+    let s = std.text.ascii_lower_str(text.trim())
+    if s == "off" || s == "none" { .Ok(.Off) }
+    else if s == "auto" { .Ok(.Auto) }
+    else if s == "on" || s == "true" { .Ok(.On) }
+    else { .Err("unknown table mode \"${text.trim()}\" (use auto, on, or off)") }
+}

@@ -1,0 +1,88 @@
+namespace hemoglyph
+
+fn str_vec(xs: [str]) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    for x in xs { v.push(x.clone()) }
+    v
+}
+
+fn prob_tensor(shape: [u64], data: [f32]) -> Tensor {
+    let s: Vec<u64> = Vec.new()
+    for d in shape { s.push(d) }
+    let v: Vec<f32> = Vec.new()
+    for x in data { v.push(x) }
+    Tensor { shape: s, data: v }
+}
+
+test "CTC collapses repeats, drops blank, adds trailing space" {
+    // Classes: 0 blank, 1 'a', 2 'b', 3 space.
+    let chars = str_vec(["a", "b"])
+    let out = prob_tensor([1u64, 5u64, 4u64], [
+        0.9f32, 0.02f32, 0.03f32, 0.05f32, // blank
+        0.1f32, 0.8f32, 0.05f32, 0.05f32, // a
+        0.1f32, 0.8f32, 0.05f32, 0.05f32, // a (repeat)
+        0.05f32, 0.05f32, 0.8f32, 0.1f32, // b
+        0.05f32, 0.05f32, 0.05f32, 0.85f32, // space
+    ])
+    let r = ctc_decode(out, 0u64, chars.clone())
+    assert r.text == "ab"
+    assert r.confidence > 0.80f32 && r.confidence <= 0.82f32
+    assert r.script is .English
+}
+
+test "CTC blank separates repeated characters" {
+    let chars = str_vec(["a", "b"])
+    let out = prob_tensor([1u64, 4u64, 4u64], [
+        0.1f32, 0.8f32, 0.05f32, 0.05f32, // a
+        0.9f32, 0.02f32, 0.03f32, 0.05f32, // blank
+        0.1f32, 0.8f32, 0.05f32, 0.05f32, // a
+        0.05f32, 0.05f32, 0.8f32, 0.1f32, // b
+    ])
+    let r = ctc_decode(out, 0u64, chars.clone())
+    assert r.text == "aab"
+}
+
+test "CTC decodes Tamil dictionary and classifies script" {
+    let chars = str_vec(["த", "மி", "ழ்"])
+    let out = prob_tensor([1u64, 3u64, 5u64], [
+        0.1f32, 0.8f32, 0.05f32, 0.03f32, 0.02f32, // த
+        0.1f32, 0.05f32, 0.8f32, 0.03f32, 0.02f32, // மி
+        0.1f32, 0.05f32, 0.03f32, 0.8f32, 0.02f32, // ழ்
+    ])
+    let r = ctc_decode(out, 0u64, chars.clone())
+    assert r.text == "தமிழ்"
+    assert r.script is .Tamil
+}
+
+test "CTC uses the right batch row and handles empty output" {
+    let chars = str_vec(["a", "b"])
+    let out = prob_tensor([2u64, 2u64, 4u64], [
+        0.9f32, 0.02f32, 0.03f32, 0.05f32, 0.9f32, 0.02f32, 0.03f32, 0.05f32,
+        0.1f32, 0.8f32, 0.05f32, 0.05f32, 0.05f32, 0.05f32, 0.8f32, 0.1f32,
+    ])
+    let r0 = ctc_decode(out, 0u64, chars.clone())
+    let r1 = ctc_decode(out, 1u64, chars)
+    assert r0.text == ""
+    assert r0.confidence == 0.0f32
+    assert r1.text == "ab"
+}
+
+test "reject malformed tensors gracefully" {
+    let r = ctc_decode(Tensor { shape: [1u64], data: [] }, 0u64, str_vec([]))
+    assert r.text == "" && r.confidence == 0.0f32
+    let empty = prob_tensor([1u64, 0u64, 4u64], [])
+    assert ctc_decode(empty, 0u64, str_vec([])).text == ""
+}
+
+test "width buckets round up and respect the model cap" {
+    let spec = ModelSpec {
+        file: "m.onnx", blake3: "", chars: "", license: "", input_height: 48u32, input_width: 3200u32,
+        mean: [], std: [], scale: 0.0, thresh: 0.0, box_thresh: 0.0, unclip_ratio: 0.0, limit_side_len: 0u32,
+    }
+    let crop_small = Raster { w: 32u32, h: 48u32, rgb: Vec.filled(32u64 * 48u64 * 3u64, 255u8) }
+    assert rec_bucket_width(crop_small, spec) == 32u32
+    let crop_wide = Raster { w: 4000u32, h: 48u32, rgb: Vec.new() }
+    assert rec_bucket_width(crop_wide, spec) == 3200u32
+    let crop_mid = Raster { w: 100u32, h: 48u32, rgb: Vec.new() }
+    assert rec_bucket_width(crop_mid, spec) == 128u32
+}

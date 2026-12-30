@@ -1,0 +1,98 @@
+{
+  "name": "hemoglyph-ppocrv5-mobile",
+  "version": "1",
+  "license": "Apache-2.0",
+  "source": "PaddlePaddle PP-OCRv5 mobile + SLANet (RapidOCR mirror)",
+  "det": {
+    "file": "det.onnx",
+    "blake3": "3b2fcb1f25ac61cff15e8385ba2bfe74e2f757b142001aa79af12924c4df791b",
+    "chars": "",
+    "license": "Apache-2.0",
+    "input_height": 0,
+    "input_width": 0,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ],
+    "scale": 0.00392156862745098,
+    "thresh": 0.3,
+    "box_thresh": 0.6,
+    "unclip_ratio": 1.5,
+    "limit_side_len": 960
+  },
+  "rec_en": {
+    "file": "en.onnx",
+    "blake3": "3221883e4bd5f942f79a88dc1bc86dd4dec63cc0c2cad2b146cb575ce38db04a",
+    "chars": "en.chars.txt",
+    "license": "Apache-2.0",
+    "input_height": 48,
+    "input_width": 3200,
+    "mean": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "std": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "scale": 0.00392156862745098,
+    "thresh": 0.3,
+    "box_thresh": 0.6,
+    "unclip_ratio": 1.5,
+    "limit_side_len": 960
+  },
+  "rec_ta": {
+    "file": "ta.onnx",
+    "blake3": "47cbde108f5d9ca80e16018f464c20ea0c4ccf82d99dc42ab5e9c64fbca32b58",
+    "chars": "ta.chars.txt",
+    "license": "Apache-2.0",
+    "input_height": 48,
+    "input_width": 3200,
+    "mean": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "std": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "scale": 0.00392156862745098,
+    "thresh": 0.3,
+    "box_thresh": 0.6,
+    "unclip_ratio": 1.5,
+    "limit_side_len": 960
+  },
+  "table": {
+    "file": "slanet.onnx",
+    "blake3": "c00ecc9d77097b7cb59174291899d285f14ed7ab5951e990c0484e05e6005562",
+    "chars": "",
+    "license": "Apache-2.0",
+    "input_height": 488,
+    "input_width": 488,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ],
+    "scale": 0.00392156862745098,
+    "thresh": 0.3,
+    "box_thresh": 0.6,
+    "unclip_ratio": 1.5,
+    "limit_side_len": 960
+  }
+}

@@ -1,0 +1,105 @@
+namespace hemoglyph
+
+/// One detected text region with its probability score.
+@derive(Copy)
+pub struct Detection {
+    pub quad: Quad,
+    pub score: f32,
+}
+
+/// Run the text detection model on a page raster.
+pub fn detect(raster: Raster, session: Session, spec: ModelSpec) -> Vec<Detection> fails { OcrError } {
+    let prep = det_preprocess(raster, spec)
+    let prob = run(session, prep.tensor)?
+    det_postprocess(prob, raster.w, raster.h, spec)
+}
+
+/// Turn a `[1, 1, H, W]` probability map into source-space text quads.
+pub fn det_postprocess(prob: Tensor, src_w: u32, src_h: u32, spec: ModelSpec) -> Vec<Detection> {
+    if prob.shape.len() != 4u64 { return [] }
+    let h = prob.shape[2u64]
+    let w = prob.shape[3u64]
+    if h == 0u64 || w == 0u64 || prob.data.len() < h * w { return [] }
+    let n = h * w
+    let mask: Vec<u8> = Vec.filled(n, 0u8)
+    let thresh = if spec.thresh <= 0.0f64 { 0.3f64 } else { spec.thresh }
+    let i = 0u64
+    while i < n {
+        if prob.data[i].to_f64() >= thresh { mask[i] = 1u8 }
+        i += 1u64
+    }
+    let stack: Vec<u64> = Vec.new()
+    let raw: Vec<Detection> = Vec.new()
+    let idx = 0u64
+    while idx < n {
+        if mask[idx] == 0u8 { idx += 1u64; continue }
+        stack.clear()
+        stack.push(idx)
+        mask[idx] = 0u8
+        let minx = idx % w
+        let maxx = minx
+        let miny = idx / w
+        let maxy = miny
+        let count = 0u64
+        let sum = 0.0f64
+        while stack.len() > 0u64 {
+            let cur = stack.pop() ?? 0u64
+            let cx = cur % w
+            let cy = cur / w
+            if cx < minx { minx = cx }
+            if cx > maxx { maxx = cx }
+            if cy < miny { miny = cy }
+            if cy > maxy { maxy = cy }
+            count += 1u64
+            sum += prob.data[cur].to_f64()
+            let nx = -1i64
+            while nx <= 1i64 {
+                let ny = -1i64
+                while ny <= 1i64 {
+                    if nx != 0i64 || ny != 0i64 {
+                        let xx = cx.to_i64() + nx
+                        let yy = cy.to_i64() + ny
+                        if xx >= 0i64 && yy >= 0i64 && xx < w.to_i64() && yy < h.to_i64() {
+                            let at = (yy.to_u64() * w) + xx.to_u64()
+                            if mask[at] != 0u8 {
+                                mask[at] = 0u8
+                                stack.push(at)
+                            }
+                        }
+                    }
+                    ny += 1i64
+                }
+                nx += 1i64
+            }
+        }
+        let bw = (maxx - minx + 1u64).to_f64()
+        let bh = (maxy - miny + 1u64).to_f64()
+        let score = if count == 0u64 { 0.0f64 } else { sum / count.to_f64() }
+        if score >= spec.box_thresh && bw >= 3.0f64 && bh >= 3.0f64 {
+            let area = bw * bh
+            let peri = 2.0f64 * (bw + bh)
+            let ratio = if spec.unclip_ratio <= 0.0f64 { 1.5f64 } else { spec.unclip_ratio }
+            let grow = area * ratio / peri
+            let sx = src_w.to_f64() / w.to_f64()
+            let sy = src_h.to_f64() / h.to_f64()
+            let x0 = (minx.to_f64() - grow) * sx
+            let y0 = (miny.to_f64() - grow) * sy
+            let x1 = (maxx.to_f64() + 1.0f64 + grow) * sx
+            let y1 = (maxy.to_f64() + 1.0f64 + grow) * sy
+            let q = Quad.rect(x0.to_f32(), y0.to_f32(), x1.to_f32(), y1.to_f32()).clamp_to(src_w, src_h)
+            if q.width() >= 3.0f32 && q.height() >= 3.0f32 {
+                raw.push(Detection { quad: q, score: score.to_f32() })
+            }
+        }
+        idx += 1u64
+    }
+    // Highest-scoring regions first, capped at 1000 like PaddleOCR.
+    raw.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } }
+    let out: Vec<Detection> = Vec.new()
+    let k = 0u64
+    while k < raw.len() && k < 1000u64 {
+        out.push(raw[k])
+        k += 1u64
+    }
+    out
+}

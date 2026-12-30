@@ -1,0 +1,446 @@
+namespace hemoglyph
+
+/// Decoded RGB image. Pixels are packed R, G, B in row-major order.
+pub struct Raster {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// Single-channel image used for geometry (deskew, tables, line detection).
+pub struct GrayImage {
+    pub w: u32,
+    pub h: u32,
+    pub gray: Vec<u8>,
+}
+
+fn clamp_i(v: i64, hi: i64) -> i64 {
+    if v < 0i64 { 0i64 } else if v > hi { hi } else { v }
+}
+
+fn clamp_i_lo(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Decode PNG or JPEG bytes into RGB, enforcing the pixel budget before decoding.
+pub fn decode_image(bytes: [u8], max_pixels: u64) -> Raster fails { OcrError } {
+    let caps = image.Caps { max_pixels, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let header = image.inspect(bytes, caps) catch {
+        image.Error.Malformed | image.Error.Unsupported => fail OcrError.BadImage,
+        image.Error.PixelLimit { w, h } => fail OcrError.ImageTooLarge { width: w, height: h },
+    }
+    let pixels = header.w.to_u64() * header.h.to_u64()
+    if pixels > max_pixels {
+        fail OcrError.ImageTooLarge { width: header.w, height: header.h }
+    }
+    let img = image.decode(bytes, caps) catch {
+        image.Error.Malformed | image.Error.Unsupported => fail OcrError.BadImage,
+        image.Error.PixelLimit { w, h } => fail OcrError.ImageTooLarge { width: w, height: h },
+    }
+    let w = img.w
+    let h = img.h
+    if w == 0u32 || h == 0u32 { fail OcrError.BadImage }
+    let n = w.to_u64() * h.to_u64()
+    let rgb: Vec<u8> = Vec.with_capacity(n * 3u64)
+    let src = img.pixels.view_of()
+    let i = 0u64
+    while i < n {
+        let at = i * 4u64
+        let a = src[at + 3u64].to_u64()
+        let r = src[at]
+        let g = src[at + 1u64]
+        let b = src[at + 2u64]
+        if a >= 255u64 {
+            rgb.push(r)
+            rgb.push(g)
+            rgb.push(b)
+        } else {
+            let inv = 255u64 - a
+            rgb.push(((r.to_u64() * a + 255u64 * inv) / 255u64).to_u8())
+            rgb.push(((g.to_u64() * a + 255u64 * inv) / 255u64).to_u8())
+            rgb.push(((b.to_u64() * a + 255u64 * inv) / 255u64).to_u8())
+        }
+        i += 1u64
+    }
+    Raster { w, h, rgb }
+}
+
+pub fn Raster.gray(r: Raster) -> GrayImage {
+    let n = r.w.to_u64() * r.h.to_u64()
+    let gray: Vec<u8> = Vec.with_capacity(n)
+    let src = r.rgb.view_of()
+    let i = 0u64
+    while i < n {
+        let at = i * 3u64
+        let y = (src[at].to_u64() * 299u64 + src[at + 1u64].to_u64() * 587u64 + src[at + 2u64].to_u64() * 114u64) / 1000u64
+        gray.push(y.to_u8())
+        i += 1u64
+    }
+    GrayImage { w: r.w, h: r.h, gray }
+}
+
+pub fn GrayImage.at(g: GrayImage, x: i64, y: i64) -> u8 {
+    if x < 0i64 || y < 0i64 || x >= g.w.to_i64() || y >= g.h.to_i64() { return 255u8 }
+    g.gray[y.to_u64() * g.w.to_u64() + x.to_u64()]
+}
+
+/// Bilinear RGB resize. Used for model inputs and deskew output.
+pub fn resize_rgb(src: Raster, nw: u32, nh: u32) -> Raster {
+    if nw == 0u32 || nh == 0u32 { return Raster { w: 0u32, h: 0u32, rgb: Vec.new() } }
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let dw = nw.to_u64()
+    let dh = nh.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(dw * dh * 3u64)
+    let sp = src.rgb.view_of()
+    let sy = 0u64
+    while sy < dh {
+        let fy = ((sy.to_f64() + 0.5f64) * sh.to_f64() / dh.to_f64()) - 0.5f64
+        let y0f = std.f64.floor(fy)
+        let wy = fy - y0f
+        let y0 = clamp_i(y0f.to_i64(), sh.to_i64() - 1i64).to_u64()
+        let y1 = clamp_i(y0f.to_i64() + 1i64, sh.to_i64() - 1i64).to_u64()
+        let sx = 0u64
+        while sx < dw {
+            let fx = ((sx.to_f64() + 0.5f64) * sw.to_f64() / dw.to_f64()) - 0.5f64
+            let x0f = std.f64.floor(fx)
+            let wx = fx - x0f
+            let x0 = clamp_i(x0f.to_i64(), sw.to_i64() - 1i64).to_u64()
+            let x1 = clamp_i(x0f.to_i64() + 1i64, sw.to_i64() - 1i64).to_u64()
+            let i00 = (y0 * sw + x0) * 3u64
+            let i10 = (y0 * sw + x1) * 3u64
+            let i01 = (y1 * sw + x0) * 3u64
+            let i11 = (y1 * sw + x1) * 3u64
+            let c = 0u64
+            while c < 3u64 {
+                let top = sp[i00 + c].to_f64() * (1.0f64 - wx) + sp[i10 + c].to_f64() * wx
+                let bot = sp[i01 + c].to_f64() * (1.0f64 - wx) + sp[i11 + c].to_f64() * wx
+                let v = top * (1.0f64 - wy) + bot * wy
+                let iv = std.f64.floor(v + 0.5f64).to_i64()
+                out.push(clamp_i_lo(iv, 0i64, 255i64).to_u8())
+                c += 1u64
+            }
+            sx += 1u64
+        }
+        sy += 1u64
+    }
+    Raster { w: nw, h: nh, rgb: out }
+}
+
+pub fn GrayImage.resize(g: GrayImage, nw: u32, nh: u32) -> GrayImage {
+    let sw = g.w.to_u64()
+    let sh = g.h.to_u64()
+    let dw = nw.to_u64()
+    let dh = nh.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(dw * dh)
+    let sp = g.gray.view_of()
+    let sy = 0u64
+    while sy < dh {
+        let fy = ((sy.to_f64() + 0.5f64) * sh.to_f64() / dh.to_f64()) - 0.5f64
+        let y0f = std.f64.floor(fy)
+        let wy = fy - y0f
+        let y0 = clamp_i(y0f.to_i64(), sh.to_i64() - 1i64).to_u64()
+        let y1 = clamp_i(y0f.to_i64() + 1i64, sh.to_i64() - 1i64).to_u64()
+        let sx = 0u64
+        while sx < dw {
+            let fx = ((sx.to_f64() + 0.5f64) * sw.to_f64() / dw.to_f64()) - 0.5f64
+            let x0f = std.f64.floor(fx)
+            let wx = fx - x0f
+            let x0 = clamp_i(x0f.to_i64(), sw.to_i64() - 1i64).to_u64()
+            let x1 = clamp_i(x0f.to_i64() + 1i64, sw.to_i64() - 1i64).to_u64()
+            let top = sp[y0 * sw + x0].to_f64() * (1.0f64 - wx) + sp[y0 * sw + x1].to_f64() * wx
+            let bot = sp[y1 * sw + x0].to_f64() * (1.0f64 - wx) + sp[y1 * sw + x1].to_f64() * wx
+            let v = top * (1.0f64 - wy) + bot * wy
+            out.push(clamp_i_lo(std.f64.floor(v + 0.5f64).to_i64(), 0i64, 255i64).to_u8())
+            sx += 1u64
+        }
+        sy += 1u64
+    }
+    GrayImage { w: nw, h: nh, gray: out }
+}
+
+/// Rotate the RGB raster around its centre by `deg` degrees (positive clockwise).
+pub fn rotate_rgb(src: Raster, deg: f32) -> Raster {
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let theta = deg.to_f64() * std.f64.PI / 180.0f64
+    let c = std.f64.cos(theta)
+    let s = std.f64.sin(theta)
+    let cx = (w.to_f64() - 1.0f64) * 0.5f64
+    let cy = (h.to_f64() - 1.0f64) * 0.5f64
+    let out: Vec<u8> = Vec.filled(w * h * 3u64, 255u8)
+    let sp = src.rgb.view_of()
+    let dst = out.view_of_mut()
+    let dy = 0u64
+    while dy < h {
+        let dx = 0u64
+        while dx < w {
+            let ox = dx.to_f64() - cx
+            let oy = dy.to_f64() - cy
+            let sx = c * ox + s * oy + cx
+            let sy = (0.0f64 - s) * ox + c * oy + cy
+            if sx >= 0.0f64 && sy >= 0.0f64 && sx <= (w - 1u64).to_f64() && sy <= (h - 1u64).to_f64() {
+                let x0f = std.f64.floor(sx)
+                let y0f = std.f64.floor(sy)
+                let wx = sx - x0f
+                let wy = sy - y0f
+                let x0 = clamp_i(x0f.to_i64(), w.to_i64() - 1i64).to_u64()
+                let y0 = clamp_i(y0f.to_i64(), h.to_i64() - 1i64).to_u64()
+                let x1 = clamp_i(x0f.to_i64() + 1i64, w.to_i64() - 1i64).to_u64()
+                let y1 = clamp_i(y0f.to_i64() + 1i64, h.to_i64() - 1i64).to_u64()
+                let i00 = (y0 * w + x0) * 3u64
+                let i10 = (y0 * w + x1) * 3u64
+                let i01 = (y1 * w + x0) * 3u64
+                let i11 = (y1 * w + x1) * 3u64
+                let at = (dy * w + dx) * 3u64
+                let ch = 0u64
+                while ch < 3u64 {
+                    let top = sp[i00 + ch].to_f64() * (1.0f64 - wx) + sp[i10 + ch].to_f64() * wx
+                    let bot = sp[i01 + ch].to_f64() * (1.0f64 - wx) + sp[i11 + ch].to_f64() * wx
+                    let v = top * (1.0f64 - wy) + bot * wy
+                    dst[at + ch] = clamp_i_lo(std.f64.floor(v + 0.5f64).to_i64(), 0i64, 255i64).to_u8()
+                    ch += 1u64
+                }
+            }
+            dx += 1u64
+        }
+        dy += 1u64
+    }
+    Raster { w: src.w, h: src.h, rgb: out }
+}
+
+/// Estimate the rotation needed to make text baselines horizontal, in degrees.
+/// Uses the variance of the horizontal ink projection over small candidate angles.
+pub fn estimate_skew(raster: Raster) -> f32 {
+    let w = raster.w.to_u64()
+    let h = raster.h.to_u64()
+    if w < 16u64 || h < 16u64 { return 0.0f32 }
+    let scale = if w > 700u64 || h > 700u64 {
+        let m = if w > h { w } else { h }
+        700.0f64 / m.to_f64()
+    } else { 1.0f64 }
+    let sw = clamp_i_lo((w.to_f64() * scale).to_i64(), 8i64, 2000i64).to_u64()
+    let sh = clamp_i_lo((h.to_f64() * scale).to_i64(), 8i64, 2000i64).to_u64()
+    let small = resize_rgb(raster, sw.to_u32(), sh.to_u32())
+    let gray = small.gray()
+    let n = sw * sh
+    let mut_thresh = 150u8
+    let count = n
+    if count == 0u64 { return 0.0f32 }
+    // Points of ink, subsampled to keep the angle sweep cheap.
+    let xs: Vec<i32> = Vec.new()
+    let ys: Vec<i32> = Vec.new()
+    let step = if n > 250_000u64 { 2u64 } else { 1u64 }
+    let y = 0u64
+    while y < sh {
+        let x = 0u64
+        while x < sw {
+            if gray.gray[y * sw + x] < mut_thresh {
+                xs.push(x.to_i32())
+                ys.push(y.to_i32())
+            }
+            x += step
+        }
+        y += step
+    }
+    if xs.len() < 32u64 { return 0.0f32 }
+    let bins = (sh.to_i64() + sw.to_i64() + 4i64).to_u64()
+    let best_angle = 0.0f32
+    let best_score = 0.0f64
+    let ai = -10i64
+    while ai <= 10i64 {
+        let deg = ai.to_f64() * 0.5f64
+        let t = deg * std.f64.PI / 180.0f64
+        let tn = std.f64.tan(t)
+        let hist: Vec<u64> = Vec.filled(bins, 0u64)
+        let k = 0u64
+        while k < xs.len() {
+            let yy = ys[k].to_f64() + (xs[k].to_f64() - sw.to_f64() * 0.5f64) * tn
+            let bin = clamp_i_lo(std.f64.floor(yy + 0.5f64).to_i64() + sw.to_i64(), 0i64, bins.to_i64() - 1i64).to_u64()
+            hist[bin] += 1u64
+            k += 1u64
+        }
+        // Sum of squared bin counts; sharper rows mean a better align.
+        let score = 0.0f64
+        for c in hist {
+            score += c.to_f64() * c.to_f64()
+        }
+        if score > best_score {
+            best_score = score
+            best_angle = deg.to_f32()
+        }
+        ai += 1i64
+    }
+    best_angle
+}
+
+/// Correct document skew. Returns the rotated raster and the angle applied.
+pub fn deskew(move raster: Raster) -> (Raster, f32) {
+    let angle = estimate_skew(raster)
+    let a = absf(angle)
+    if a < 0.35f32 { return (raster, 0.0f32) }
+    (rotate_rgb(raster, angle), angle)
+}
+
+/// Crop the axis-aligned bounding box of `q`, expanded by `pad` pixels.
+pub fn crop_rect(raster: Raster, q: Quad, pad: i64) -> Raster {
+    let w = raster.w.to_i64()
+    let h = raster.h.to_i64()
+    let x0 = clamp_i(q.left().to_i64() - pad, w).to_u64()
+    let y0 = clamp_i(q.top().to_i64() - pad, h).to_u64()
+    let x1 = clamp_i(q.right().to_i64() + pad, w).to_u64()
+    let y1 = clamp_i(q.bottom().to_i64() + pad, h).to_u64()
+    if x1 <= x0 || y1 <= y0 { return Raster { w: 1u32, h: 1u32, rgb: [255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8] } }
+    let cw = x1 - x0
+    let ch = y1 - y0
+    let out: Vec<u8> = Vec.with_capacity(cw * ch * 3u64)
+    let sp = raster.rgb.view_of()
+    let sw = raster.w.to_u64()
+    let yy = y0
+    while yy < y1 {
+        let xx = x0
+        while xx < x1 {
+            let at = (yy * sw + xx) * 3u64
+            out.push(sp[at])
+            out.push(sp[at + 1u64])
+            out.push(sp[at + 2u64])
+            xx += 1u64
+        }
+        yy += 1u64
+    }
+    Raster { w: cw.to_u32(), h: ch.to_u32(), rgb: out }
+}
+
+/// Bilinear sample from a raster at float coordinates.
+fn sample_rgb(src: Raster, x: f64, y: f64) -> (u8, u8, u8) {
+    let w = src.w.to_i64()
+    let h = src.h.to_i64()
+    let cx = std.f64.clamp(x, 0.0f64, (w - 1i64).to_f64())
+    let cy = std.f64.clamp(y, 0.0f64, (h - 1i64).to_f64())
+    let x0f = std.f64.floor(cx)
+    let y0f = std.f64.floor(cy)
+    let wx = cx - x0f
+    let wy = cy - y0f
+    let x0 = clamp_i(x0f.to_i64(), w - 1i64).to_u64()
+    let y0 = clamp_i(y0f.to_i64(), h - 1i64).to_u64()
+    let x1 = clamp_i(x0f.to_i64() + 1i64, w - 1i64).to_u64()
+    let y1 = clamp_i(y0f.to_i64() + 1i64, h - 1i64).to_u64()
+    let sw = src.w.to_u64()
+    let sp = src.rgb.view_of()
+    let i00 = (y0 * sw + x0) * 3u64
+    let i10 = (y0 * sw + x1) * 3u64
+    let i01 = (y1 * sw + x0) * 3u64
+    let i11 = (y1 * sw + x1) * 3u64
+    let out: [u8; 3] = [0u8; 3]
+    let c = 0u64
+    while c < 3u64 {
+        let top = sp[i00 + c].to_f64() * (1.0f64 - wx) + sp[i10 + c].to_f64() * wx
+        let bot = sp[i01 + c].to_f64() * (1.0f64 - wx) + sp[i11 + c].to_f64() * wx
+        let v = top * (1.0f64 - wy) + bot * wy
+        out[c] = clamp_i_lo(std.f64.floor(v + 0.5f64).to_i64(), 0i64, 255i64).to_u8()
+        c += 1u64
+    }
+    (out[0], out[1], out[2])
+}
+
+/// Crop an arbitrary quad into an upright rectangle, straightening perspective.
+pub fn crop_quad(raster: Raster, q: Quad) -> Raster {
+    let cw = q.width().to_f64()
+    let ch = q.height().to_f64()
+    if cw < 1.0f64 || ch < 1.0f64 { return crop_rect(raster, q, 0i64) }
+    let ow = clamp_i_lo((cw + 0.5f64).to_i64(), 1i64, 4096i64).to_u64()
+    let oh = clamp_i_lo((ch + 0.5f64).to_i64(), 1i64, 1024i64).to_u64()
+    let out: Vec<u8> = Vec.with_capacity(ow * oh * 3u64)
+    let dy = 0u64
+    while dy < oh {
+        let v = (dy.to_f64() + 0.5f64) / oh.to_f64()
+        let sx = 0u64
+        while sx < ow {
+            let u = (sx.to_f64() + 0.5f64) / ow.to_f64()
+            let top_x = q.a.x.to_f64() * (1.0f64 - u) + q.b.x.to_f64() * u
+            let top_y = q.a.y.to_f64() * (1.0f64 - u) + q.b.y.to_f64() * u
+            let bot_x = q.d.x.to_f64() * (1.0f64 - u) + q.c.x.to_f64() * u
+            let bot_y = q.d.y.to_f64() * (1.0f64 - u) + q.c.y.to_f64() * u
+            let px = top_x * (1.0f64 - v) + bot_x * v
+            let py = top_y * (1.0f64 - v) + bot_y * v
+            let (r, g, b) = sample_rgb(raster, px, py)
+            out.push(r)
+            out.push(g)
+            out.push(b)
+            sx += 1u64
+        }
+        dy += 1u64
+    }
+    Raster { w: ow.to_u32(), h: oh.to_u32(), rgb: out }
+}
+
+/// Detection input: CHW BGR normalized tensor plus the scale back to source pixels.
+pub struct DetInput {
+    pub tensor: Tensor,
+    pub in_w: u32,
+    pub in_h: u32,
+}
+
+fn round32(v: f64) -> u32 {
+    let q = std.f64.floor(v / 32.0f64 + 0.5f64) * 32.0f64
+    clamp_i_lo(q.to_i64(), 32i64, 4096i64).to_u32()
+}
+
+pub fn det_preprocess(raster: Raster, spec: ModelSpec) -> DetInput {
+    let w = raster.w.to_f64()
+    let h = raster.h.to_f64()
+    let limit = if spec.limit_side_len == 0u32 { 960u32 } else { spec.limit_side_len }
+    let max_side = if w > h { w } else { h }
+    let scale = limit.to_f64() / max_side
+    let nw = round32(w * scale)
+    let nh = round32(h * scale)
+    let resized = resize_rgb(raster, nw, nh)
+    let plane = nw.to_u64() * nh.to_u64()
+    let data: Vec<f32> = Vec.filled(plane * 3u64, 0.0f32)
+    let sp = resized.rgb.view_of()
+    let mean = spec.mean
+    let stdv = spec.std
+    let sc = spec.scale
+    let i = 0u64
+    while i < plane {
+        // Model preprocessing uses BGR channel order.
+        let at = i * 3u64
+        data[i] = ((sp[at + 2u64].to_f64() * sc - mean[0u64]) / stdv[0u64]).to_f32()
+        data[plane + i] = ((sp[at + 1u64].to_f64() * sc - mean[1u64]) / stdv[1u64]).to_f32()
+        data[2u64 * plane + i] = ((sp[at].to_f64() * sc - mean[2u64]) / stdv[2u64]).to_f32()
+        i += 1u64
+    }
+    let shape: Vec<u64> = [1u64, 3u64, nh.to_u64(), nw.to_u64()]
+    DetInput { tensor: Tensor { shape, data }, in_w: nw, in_h: nh }
+}
+
+/// Recognition input at an explicit target width (used for width-bucketed batches).
+pub fn rec_preprocess_width(crop: Raster, spec: ModelSpec, iw_in: u32) -> Tensor {
+    let ih = if spec.input_height == 0u32 { 48u32 } else { spec.input_height }
+    let iw = iw_in
+    let cw = crop.w.to_f64()
+    let ch = crop.h.to_f64().max(1.0f64)
+    let ratio = cw / ch
+    let target_w = clamp_i_lo(std.f64.ceil(ih.to_f64() * ratio).to_i64(), 1i64, iw.to_i64()).to_u64()
+    let plane = iw.to_u64() * ih.to_u64()
+    let data: Vec<f32> = Vec.filled(plane * 3u64, 0.0f32)
+    let mean = spec.mean
+    let stdv = spec.std
+    let sc = spec.scale
+    let y = 0u64
+    while y < ih.to_u64() {
+        let x = 0u64
+        while x < target_w {
+            let sx = ((x.to_f64() + 0.5f64) * cw / target_w.to_f64()) - 0.5f64
+            let sy = ((y.to_f64() + 0.5f64) * ch / ih.to_f64()) - 0.5f64
+            let (r, g, b) = sample_rgb(crop, sx, sy)
+            let at = y * iw.to_u64() + x
+            data[at] = ((b.to_f64() * sc - mean[0u64]) / stdv[0u64]).to_f32()
+            data[plane + at] = ((g.to_f64() * sc - mean[1u64]) / stdv[1u64]).to_f32()
+            data[2u64 * plane + at] = ((r.to_f64() * sc - mean[2u64]) / stdv[2u64]).to_f32()
+            x += 1u64
+        }
+        y += 1u64
+    }
+    Tensor { shape: [1u64, 3u64, ih.to_u64(), iw.to_u64()], data }
+}

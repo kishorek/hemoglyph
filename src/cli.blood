@@ -1,0 +1,299 @@
+namespace hemoglyph
+
+pub struct BadArgs {
+    pub message: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Cmd {
+    Read,
+    Models,
+}
+
+pub struct CliOptions {
+    pub cmd: Cmd = .Read
+    pub input: str = ""
+    pub output: str = ""
+    pub lang: Lang = .Both
+    pub tables: TableMode = .Auto
+    pub format: Format = .Markdown
+    pub model_dir: str = "models"
+    pub deskew: bool = true
+    pub min_confidence: f32 = 0.5f32
+    pub threads: u64 = 1u64
+    pub quiet: bool = false
+    pub help: bool = false,
+    pub version: bool = false,
+}
+
+pub fn usage() -> str {
+    let s = ""
+    s.push("hemoglyph — Blood OCR for English and Tamil\n\n")
+    s.push("Usage:\n")
+    s.push("  hemoglyph read IMAGE [options]\n")
+    s.push("  hemoglyph models DIR\n\n")
+    s.push("Options:\n")
+    s.push("  -o, --output PATH      write output to PATH (default: stdout)\n")
+    s.push("  --lang LIST            en, ta, or ta,en (default: ta,en)\n")
+    s.push("  --tables MODE          auto (default), on, or off\n")
+    s.push("  --format FORMAT        markdown (default), text, html, csv, json\n")
+    s.push("  --models DIR           model pack folder (default: models)\n")
+    s.push("  --no-deskew            skip skew estimation and rotation\n")
+    s.push("  --min-confidence N     drop lines below N confidence (default: 0.5)\n")
+    s.push("  --threads N            reserved; the Phase 0 build runs one CPU thread\n")
+    s.push("  --quiet                suppress the success summary on stderr\n")
+    s.push("  -h, --help             show this help\n")
+    s.push("  -V, --version          show the version\n")
+    s
+}
+
+fn require_value(args: [str], idx: u64, name: str) -> str fails { BadArgs } {
+    if idx + 1u64 >= args.len() {
+        fail BadArgs { message: "option $name needs a value" }
+    }
+    args[idx + 1u64].clone()
+}
+
+fn parse_f32_arg(value: str, name: str) -> f32 fails { BadArgs } {
+    let v = std.num.parse_f64(value) catch {
+        std.Malformed { .. } => fail BadArgs { message: "option $name needs a number, got \"$value\"" },
+    }
+    if v < 0.0f64 || v > 1.0f64 {
+        fail BadArgs { message: "option $name must be between 0 and 1" }
+    }
+    v.to_f32()
+}
+
+/// Parse arguments after argv[0].
+pub fn parse_args(args: [str]) -> CliOptions fails { BadArgs } {
+    let o = CliOptions {}
+    if args.len() == 0u64 {
+        fail BadArgs { message: "missing command (try 'hemoglyph --help')" }
+    }
+    let cmd = std.text.ascii_lower_str(args[0u64])
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        o.help = true
+        return o
+    }
+    if cmd == "--version" || cmd == "-v" || cmd == "version" {
+        o.version = true
+        return o
+    }
+    if cmd != "read" && cmd != "models" {
+        fail BadArgs { message: "unknown command \"${args[0u64]}\" (try 'hemoglyph --help')" }
+    }
+    if cmd == "models" {
+        o.cmd = .Models
+    }
+    let i = 1u64
+    let have_input = false
+    while i < args.len() {
+        let a: str = args[i]
+        if a == "-h" || a == "--help" {
+            o.help = true
+            i += 1u64
+            continue
+        }
+        if a == "-V" || a == "--version" {
+            o.version = true
+            i += 1u64
+            continue
+        }
+        if a == "--no-deskew" {
+            o.deskew = false
+            i += 1u64
+            continue
+        }
+        if a == "--quiet" || a == "-q" {
+            o.quiet = true
+            i += 1u64
+            continue
+        }
+        if a == "-o" || a == "--output" {
+            o.output = require_value(args, i, "--output")?
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--output=") {
+            o.output = a[9u64..a.len()].clone()
+            i += 1u64
+            continue
+        }
+        if a == "--lang" {
+            let v = require_value(args, i, "--lang")?
+            o.lang = match parse_lang(v) {
+                .Ok(l) => l,
+                .Err(m) => fail BadArgs { message: m },
+            }
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--lang=") {
+            o.lang = match parse_lang(a[7u64..a.len()].clone()) {
+                .Ok(l) => l,
+                .Err(m) => fail BadArgs { message: m },
+            }
+            i += 1u64
+            continue
+        }
+        if a == "--tables" {
+            let v = require_value(args, i, "--tables")?
+            o.tables = match parse_table_mode(v) {
+                .Ok(m) => m,
+                .Err(msg) => fail BadArgs { message: msg },
+            }
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--tables=") {
+            o.tables = match parse_table_mode(a[9u64..a.len()].clone()) {
+                .Ok(m) => m,
+                .Err(msg) => fail BadArgs { message: msg },
+            }
+            i += 1u64
+            continue
+        }
+        if a == "--format" {
+            let v = require_value(args, i, "--format")?
+            o.format = match parse_format(v) {
+                .Ok(f) => f,
+                .Err(msg) => fail BadArgs { message: msg },
+            }
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--format=") {
+            o.format = match parse_format(a[9u64..a.len()].clone()) {
+                .Ok(f) => f,
+                .Err(msg) => fail BadArgs { message: msg },
+            }
+            i += 1u64
+            continue
+        }
+        if a == "--models" {
+            o.model_dir = require_value(args, i, "--models")?
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--models=") {
+            o.model_dir = a[9u64..a.len()].clone()
+            i += 1u64
+            continue
+        }
+        if a == "--min-confidence" {
+            let v = require_value(args, i, "--min-confidence")?
+            o.min_confidence = parse_f32_arg(v, "--min-confidence")?
+            i += 2u64
+            continue
+        }
+        if a.starts_with("--min-confidence=") {
+            o.min_confidence = parse_f32_arg(a[17u64..a.len()].clone(), "--min-confidence")?
+            i += 1u64
+            continue
+        }
+        if a == "--threads" {
+            let v = require_value(args, i, "--threads")?
+            o.threads = std.num.parse_u64(v) catch {
+                std.Malformed { .. } | std.Overflow { .. } => fail BadArgs { message: "option --threads needs a positive number" },
+            }
+            if o.threads == 0u64 { fail BadArgs { message: "option --threads must be at least 1" } }
+            i += 2u64
+            continue
+        }
+        if a == "--" {
+            i += 1u64
+            continue
+        }
+        if a.starts_with("-") {
+            fail BadArgs { message: "unknown option \"$a\"" }
+        }
+        if have_input {
+            fail BadArgs { message: "unexpected extra input \"$a\"" }
+        }
+        o.input = a.clone()
+        have_input = true
+        i += 1u64
+    }
+    if !o.help && !o.version && o.input.is_empty() {
+        fail BadArgs { message: "missing input image" }
+    }
+    o
+}
+
+pub struct CliFailure {
+    pub message: str,
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { CliFailure } {
+    match (try std.sys.Fs.read(path)) {
+        .Ok(v) => v,
+        .Err(e) => fail CliFailure { message: "cannot read \"$path\": $e" },
+    }
+}
+
+fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { CliFailure } {
+    match (try std.sys.Fs.write(path, data)) {
+        .Ok(_) => (),
+        .Err(e) => fail CliFailure { message: "cannot write \"$path\": $e" },
+    }
+}
+
+fn ocr_error_message(e: OcrError) -> str {
+    e.message()
+}
+
+pub fn execute(o: CliOptions) needs { std.sys.Fs, std.sys.Stdio } fails { CliFailure } {
+    if o.cmd is .Models {
+        let pack = match (try load_pack(o.input.clone())) {
+            .Ok(p) => p,
+            .Err(err) => fail CliFailure { message: ocr_error_message(err) },
+        }
+        let specs: Vec<ModelSpec> = [
+            pack.manifest.det.clone(), pack.manifest.rec_en.clone(),
+            pack.manifest.rec_ta.clone(), pack.manifest.table.clone(),
+        ]
+        for spec in specs {
+            match (try read_model(pack, spec)) {
+                .Ok(_) => (),
+                .Err(err) => fail CliFailure { message: ocr_error_message(err) },
+            }
+        }
+        let msg = "ok: ${pack.manifest.name} version ${pack.manifest.version} (${pack.manifest.license}); 4 models verified on ${runtime_name()}\n"
+        match (try std.sys.Stdio.write_out(msg)) {
+            .Ok(_) => (),
+            .Err(e) => fail CliFailure { message: "cannot write output: $e" },
+        }
+        return ()
+    }
+    let data = read_file(o.input.clone())?
+    let opts = Options {
+        lang: o.lang,
+        tables: o.tables,
+        deskew: o.deskew,
+        min_confidence: o.min_confidence,
+        threads: o.threads,
+        model_dir: o.model_dir.clone(),
+    }
+    let engine = match (try open_dir(o.model_dir.clone(), opts)) {
+        .Ok(e) => e,
+        .Err(err) => fail CliFailure { message: ocr_error_message(err) },
+    }
+    let page = match (try read(engine, data.view_of())) {
+        .Ok(p) => p,
+        .Err(err) => fail CliFailure { message: ocr_error_message(err) },
+    }
+    let text = render(page.clone(), o.format)
+    if o.output.is_empty() {
+        match (try std.sys.Stdio.write_out(text)) {
+            .Ok(_) => (),
+            .Err(e) => fail CliFailure { message: "cannot write output: $e" },
+        }
+    } else {
+        write_file(o.output.clone(), std.bytes.of_str(text))?
+    }
+    if !o.quiet && !o.output.is_empty() {
+        let (lines, tables, cells) = page_stats(page)
+        let msg = "wrote ${o.output} (${lines} lines, ${tables} tables, ${cells} cells)\n"
+        std.sys.Stdio.eprintln(msg)
+    }
+}

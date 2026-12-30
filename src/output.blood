@@ -1,0 +1,410 @@
+namespace hemoglyph
+
+@derive(Copy, Eq, Show)
+pub enum Format {
+    Text,
+    Markdown,
+    Html,
+    Csv,
+    Json,
+}
+
+pub fn parse_format(text: str) -> Result<Format, str> {
+    let s = std.text.ascii_lower_str(text.trim())
+    if s == "text" || s == "txt" || s == "plain" { .Ok(.Text) }
+    else if s == "markdown" || s == "md" { .Ok(.Markdown) }
+    else if s == "html" { .Ok(.Html) }
+    else if s == "csv" { .Ok(.Csv) }
+    else if s == "json" { .Ok(.Json) }
+    else { .Err("unknown format \"${text.trim()}\" (use text, markdown, html, csv, or json)") }
+}
+
+fn push_escaped_html(mut out: str, text: str) {
+    for c in text.chars() {
+        let u: u32 = c
+        if u == 0x26u32 { out.push("&amp;") }
+        else if u == 0x3Cu32 { out.push("&lt;") }
+        else if u == 0x3Eu32 { out.push("&gt;") }
+        else if u == 0x22u32 { out.push("&quot;") }
+        else if u == 0x27u32 { out.push("&#39;") }
+        else { out.push_scalar(u) }
+    }
+}
+
+fn push_escaped_html_lines(mut out: str, text: str) {
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("<br/>") }
+        push_escaped_html(mut out, line)
+        first = false
+    }
+}
+
+fn push_json_string(mut out: str, text: str) {
+    out.push("\"")
+    for c in text.chars() {
+        let u: u32 = c
+        if u == 0x22u32 { out.push("\\\"") }
+        else if u == 0x5Cu32 { out.push("\\\\") }
+        else if u == 0x0Au32 { out.push("\\n") }
+        else if u == 0x0Du32 { out.push("\\r") }
+        else if u == 0x09u32 { out.push("\\t") }
+        else if u < 0x20u32 {
+            let hex = "0123456789abcdef"
+            out.push("\\u00")
+            let hi = ((u >> 4u32) & 0x0Fu32).to_u64()
+            let lo = (u & 0x0Fu32).to_u64()
+            out.push(hex[hi..hi + 1u64])
+            out.push(hex[lo..lo + 1u64])
+        } else { out.push_scalar(u) }
+    }
+    out.push("\"")
+}
+
+fn push_num(mut out: str, v: f32) {
+    if v.to_f64() != v.to_f64() { out.push("null"); return }
+    out.push(std.text.show(v))
+}
+
+fn quad_json(mut out: str, q: Quad) {
+    out.push("{\"x0\":")
+    push_num(mut out, q.left())
+    out.push(",\"y0\":")
+    push_num(mut out, q.top())
+    out.push(",\"x1\":")
+    push_num(mut out, q.right())
+    out.push(",\"y1\":")
+    push_num(mut out, q.bottom())
+    out.push("}")
+}
+
+fn paragraph_text(lines: [Line], sep: str) -> str {
+    let out = ""
+    let first = true
+    for l in lines {
+        if !first { out.push(sep) }
+        out.push(l.text)
+        first = false
+    }
+    out
+}
+
+/// Build a dense grid of cell texts; merged cells place text at their top-left
+/// and leave the covered positions blank (for Markdown and CSV).
+fn table_grid(t: Table) -> Vec<Vec<str>> {
+    let rows = t.rows.to_u64()
+    let cols = t.cols.to_u64()
+    let grid: Vec<Vec<str>> = Vec.with_capacity(rows)
+    let r = 0u64
+    while r < rows {
+        let row: Vec<str> = Vec.with_capacity(cols)
+        let c = 0u64
+        while c < cols {
+            row.push("")
+            c += 1u64
+        }
+        grid.push(row)
+        r += 1u64
+    }
+    for cell in t.cells {
+        let r0 = cell.row.to_u64()
+        let c0 = cell.col.to_u64()
+        if r0 < rows && c0 < cols {
+            grid[r0][c0] = cell.text.clone()
+        }
+    }
+    grid
+}
+
+fn csv_field(text: str) -> str {
+    let flat = text.replace("\n", " ").replace("\r", " ")
+    let trimmed = flat.trim()
+    let first = 0u8
+    if trimmed.len() > 0u64 { first = trimmed.byte(0u64) }
+    let risky = trimmed.len() > 0u64 && (first == '=' || first == '+' || first == '-' || first == '@' || first == 9u8 || first == 13u8)
+    let body = flat.clone()
+    if risky {
+        let quoted = "'"
+        quoted.push(flat)
+        body = quoted
+    }
+    let needs_quote = body.contains(",") || body.contains("\"") || body.contains("\n")
+    if !needs_quote { return body }
+    let out = "\""
+    for c in body.chars() {
+        let u: u32 = c
+        if u == 0x22u32 { out.push("\"\"") } else { out.push_scalar(u) }
+    }
+    out.push("\"")
+    out
+}
+
+fn md_cell(text: str) -> str {
+    let out = text.replace("\n", "<br>").replace("|", "\\|")
+    out
+}
+
+/// Plain text: one visual line per row, tables as tab-separated grids.
+pub fn to_text(page: Page) -> str {
+    let out = ""
+    let first = true
+    for b in page.blocks {
+        if !first { out.push("\n\n") }
+        first = false
+        match b {
+            .Paragraph(lines) => {
+                let i = 0u64
+                for l in lines {
+                    if i > 0u64 { out.push("\n") }
+                    out.push(l.text)
+                    i += 1u64
+                }
+            },
+            .Table(t) => {
+                let grid = table_grid(t)
+                let r = 0u64
+                for row in grid {
+                    if r > 0u64 { out.push("\n") }
+                    let c = 0u64
+                    for cell in row {
+                        if c > 0u64 { out.push("\t") }
+                        out.push(cell)
+                        c += 1u64
+                    }
+                    r += 1u64
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Markdown paragraphs and GFM tables (merged cells repeat the grid with blanks).
+pub fn to_markdown(page: Page) -> str {
+    let out = ""
+    let first = true
+    for b in page.blocks {
+        if !first { out.push("\n\n") }
+        first = false
+        match b {
+            .Paragraph(lines) => {
+                out.push(paragraph_text(lines.view_of(), " "))
+            },
+            .Table(t) => {
+                let grid = table_grid(t)
+                if grid.len() == 0u64 || t.cols == 0u32 { continue }
+                let r = 0u64
+                for row in grid {
+                    out.push("|")
+                    for cell in row {
+                        out.push(" ")
+                        out.push(md_cell(cell))
+                        out.push(" |")
+                    }
+                    out.push("\n")
+                    if r == 0u64 {
+                        out.push("|")
+                        let c = 0u64
+                        while c < t.cols.to_u64() {
+                            out.push(" --- |")
+                            c += 1u64
+                        }
+                        out.push("\n")
+                    }
+                    r += 1u64
+                }
+            },
+        }
+    }
+    out
+}
+
+/// HTML document; table spans are preserved and cell text is escaped.
+pub fn to_html(page: Page) -> str {
+    let out = ""
+    out.push("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>Hemoglyph OCR</title>\n</head>\n<body>\n")
+    for b in page.blocks {
+        match b {
+            .Paragraph(lines) => {
+                out.push("<p>")
+                let first = true
+                for l in lines {
+                    if !first { out.push(" ") }
+                    push_escaped_html(mut out, l.text)
+                    first = false
+                }
+                out.push("</p>\n")
+            },
+            .Table(t) => {
+                out.push("<table>\n")
+                let rows = t.rows.to_u64()
+                let cols = t.cols.to_u64()
+                let grid: Vec<Vec<i64>> = Vec.with_capacity(rows)
+                let r = 0u64
+                while r < rows {
+                    let row: Vec<i64> = Vec.filled(cols, -1i64)
+                    grid.push(row)
+                    r += 1u64
+                }
+                let i = 0u64
+                for cell in t.cells {
+                    while i < t.cells.len() {
+                        let c = t.cells[i]
+                        let r0 = c.row.to_u64()
+                        let c0 = c.col.to_u64()
+                        if r0 < rows && c0 < cols { grid[r0][c0] = i.to_i64() }
+                        let r1 = output_min_u64(rows, r0 + c.row_span.to_u64())
+                        let c1 = output_min_u64(cols, c0 + c.col_span.to_u64())
+                        let rr = r0
+                        while rr < r1 {
+                            let cc = c0
+                            while cc < c1 {
+                                if rr != r0 || cc != c0 { grid[rr][cc] = -2i64 }
+                                cc += 1u64
+                            }
+                            rr += 1u64
+                        }
+                        i += 1u64
+                    }
+                }
+                let r2 = 0u64
+                while r2 < rows {
+                    out.push("<tr>")
+                    let c2 = 0u64
+                    while c2 < cols {
+                        let g = grid[r2][c2]
+                        if g == -2i64 { c2 += 1u64; continue }
+                        if g >= 0i64 {
+                            let cell = t.cells[g.to_u64()].clone()
+                            out.push("<td")
+                            if cell.row_span > 1u32 { out.push(" rowspan=\"${cell.row_span}\"") }
+                            if cell.col_span > 1u32 { out.push(" colspan=\"${cell.col_span}\"") }
+                            out.push(">")
+                            push_escaped_html_lines(mut out, cell.text)
+                            out.push("</td>")
+                        } else {
+                            out.push("<td></td>")
+                        }
+                        c2 += 1u64
+                    }
+                    out.push("</tr>\n")
+                    r2 += 1u64
+                }
+                out.push("</table>\n")
+            },
+        }
+    }
+    out.push("</body>\n</html>\n")
+    out
+}
+
+fn output_min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+/// CSV: each table becomes a dense grid; formula-leading cells are neutralised.
+pub fn to_csv(page: Page) -> str {
+    let out = ""
+    let first = true
+    for b in page.blocks {
+        if b is .Table(t) {
+            if !first { out.push("\n") }
+            first = false
+            let grid = table_grid(t)
+            for row in grid {
+                let c = 0u64
+                for cell in row {
+                    if c > 0u64 { out.push(",") }
+                    out.push(csv_field(cell))
+                    c += 1u64
+                }
+                out.push("\n")
+            }
+        }
+    }
+    out
+}
+
+/// JSON page representation with positions and confidences.
+pub fn to_json(page: Page) -> str {
+    let out = ""
+    out.push("{\n  \"width\": ${page.width},\n  \"height\": ${page.height},\n  \"blocks\": [")
+    let bi = 0u64
+    for b in page.blocks {
+        if bi > 0u64 { out.push(",") }
+        out.push("\n    ")
+        match b {
+            .Paragraph(lines) => {
+                out.push("{\"type\":\"paragraph\",\"lines\":[")
+                let li = 0u64
+                for l in lines {
+                    if li > 0u64 { out.push(",") }
+                    out.push("{\"text\":")
+                    push_json_string(mut out, l.text)
+                    out.push(",\"script\":")
+                    push_json_string(mut out, l.script.name())
+                    out.push(",\"confidence\":")
+                    push_num(mut out, l.confidence)
+                    out.push(",\"box\":")
+                    quad_json(mut out, l.box)
+                    out.push("}")
+                    li += 1u64
+                }
+                out.push("]}")
+            },
+            .Table(t) => {
+                out.push("{\"type\":\"table\",\"rows\":${t.rows},\"cols\":${t.cols},\"box\":")
+                quad_json(mut out, t.box)
+                out.push(",\"cells\":[")
+                let ci = 0u64
+                for cell in t.cells {
+                    if ci > 0u64 { out.push(",") }
+                    out.push("{\"row\":${cell.row},\"col\":${cell.col},\"row_span\":${cell.row_span},\"col_span\":${cell.col_span},\"text\":")
+                    push_json_string(mut out, cell.text)
+                    out.push(",\"confidence\":")
+                    push_num(mut out, cell.confidence)
+                    out.push(",\"box\":")
+                    quad_json(mut out, cell.box)
+                    out.push("}")
+                    ci += 1u64
+                }
+                out.push("]}")
+            },
+        }
+        bi += 1u64
+    }
+    if page.blocks.len() > 0u64 { out.push("\n  ") }
+    out.push("],\n  \"warnings\": [")
+    let wi = 0u64
+    for w in page.warnings {
+        if wi > 0u64 { out.push(",") }
+        out.push("\n    ")
+        push_json_string(mut out, w)
+        wi += 1u64
+    }
+    if page.warnings.len() > 0u64 { out.push("\n  ") }
+    out.push("],\n  \"timings\": [")
+    let ti = 0u64
+    for t in page.timings {
+        if ti > 0u64 { out.push(",") }
+        out.push("\n    {\"stage\":")
+        push_json_string(mut out, t.stage)
+        out.push(",\"ms\":")
+        push_num(mut out, t.ms)
+        out.push("}")
+        ti += 1u64
+    }
+    if page.timings.len() > 0u64 { out.push("\n  ") }
+    out.push("]\n}\n")
+    out
+}
+
+pub fn render(page: Page, format: Format) -> str {
+    match format {
+        .Text => to_text(page),
+        .Markdown => to_markdown(page),
+        .Html => to_html(page),
+        .Csv => to_csv(page),
+        .Json => to_json(page),
+    }
+}

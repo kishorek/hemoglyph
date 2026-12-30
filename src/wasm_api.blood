@@ -1,0 +1,209 @@
+namespace hemoglyph
+
+struct WasmParts {
+    manifest: str,
+    det: Vec<u8>,
+    en: Vec<u8>,
+    ta: Vec<u8>,
+    en_chars: str,
+    ta_chars: str,
+}
+
+fn wa_le64(b: [u8], at: u64) -> u64 {
+    let v = 0u64
+    let i = 0u64
+    while i < 8u64 {
+        v |= b[at + i].to_u64() << (i * 8u64).to_u32()
+        i += 1u64
+    }
+    v
+}
+
+fn wa_copy(b: [u8], start: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let i = 0u64
+    while i < len {
+        out.push(b[start + i])
+        i += 1u64
+    }
+    out
+}
+
+fn wa_put_u32(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 0xFFu32).to_u8()
+    out[at + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[at + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[at + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+fn wa_read_part(pack: [u8], pos: u64) -> (Vec<u8>, u64) fails { OcrError } {
+    if pos + 8u64 > pack.len() { fail OcrError.ModelInvalid { what: "truncated model bundle" } }
+    let len = wa_le64(pack, pos)
+    let start = pos + 8u64
+    if len > pack.len() || start + len > pack.len() {
+        fail OcrError.ModelInvalid { what: "truncated model bundle entry" }
+    }
+    (wa_copy(pack, start, len), start + len)
+}
+
+fn wa_text(bytes: [u8], what: str) -> str fails { OcrError } {
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => fail OcrError.ModelInvalid { what: "bundle $what is not UTF-8" },
+    }
+}
+
+/// Parse a `.hgm` bundle: magic "HGM1" then six (u64 length, bytes) parts in fixed order.
+fn wa_parse_bundle(pack: [u8]) -> WasmParts fails { OcrError } {
+    if pack.len() < 4u64 || pack[0] != 72u8 || pack[1] != 71u8 || pack[2] != 77u8 || pack[3] != 49u8 {
+        fail OcrError.ModelInvalid { what: "not a Hemoglyph model bundle (expected HGM1)" }
+    }
+    let pos = 4u64
+    let (m, p1) = wa_read_part(pack, pos)?
+    pos = p1
+    let (d, p2) = wa_read_part(pack, pos)?
+    pos = p2
+    let (e, p3) = wa_read_part(pack, pos)?
+    pos = p3
+    let (t, p4) = wa_read_part(pack, pos)?
+    pos = p4
+    let (ec, p5) = wa_read_part(pack, pos)?
+    pos = p5
+    let (tc, p6) = wa_read_part(pack, pos)?
+    let _ = p6
+    WasmParts {
+        manifest: wa_text(m, "manifest")?,
+        det: move d, en: move e, ta: move t,
+        en_chars: wa_text(ec, "English characters")?,
+        ta_chars: wa_text(tc, "Tamil characters")?,
+    }
+}
+
+fn wa_parse_opts(text: str) -> (Options, Format) fails { OcrError } {
+    let options = Options.default()
+    options.model_dir = ""
+    let format = Format.Markdown
+    for line in text.lines() {
+        if line.starts_with("lang=") {
+            match parse_lang(line[5..]) {
+                .Ok(l) => { options.lang = l },
+                .Err(m) => fail OcrError.Inference { what: m },
+            }
+        } else if line.starts_with("tables=") {
+            match parse_table_mode(line[7..]) {
+                .Ok(mode) => { options.tables = mode },
+                .Err(m) => fail OcrError.Inference { what: m },
+            }
+        } else if line.starts_with("format=") {
+            match parse_format(line[7..]) {
+                .Ok(f) => { format = f },
+                .Err(m) => fail OcrError.Inference { what: m },
+            }
+        } else if line.starts_with("deskew=") {
+            let v = line[7..]
+            options.deskew = v == "1" || v == "true"
+        } else if line.starts_with("min_confidence=") {
+            let v = line[15..]
+            let parsed = std.num.parse_f64(v) catch {
+                std.Malformed { .. } => fail OcrError.Inference { what: "bad min_confidence in browser options" },
+            }
+            if parsed < 0.0f64 || parsed > 1.0f64 {
+                fail OcrError.Inference { what: "min_confidence must be between 0 and 1" }
+            }
+            options.min_confidence = parsed.to_f32()
+        }
+    }
+    (options, format)
+}
+
+/// Read a page image in the browser.
+///
+/// `pack` is an HGM1 model bundle, `image` is PNG/JPEG bytes, `opts` is UTF-8
+/// newline-separated `key=value` options. Output layout:
+///   u32 status (0 = ok, 1 = error), u32 payload_len, payload bytes (UTF-8 output
+///   or error message). The total required size is returned; when `out` is too
+///   small nothing is written.
+fn hg_read_impl(pack: [u8], image: [u8], opts: [u8], mut out: [u8]) -> u64 {
+    let status: u32 = 0u32
+    let payload: Vec<u8> = Vec.new()
+    let opt_text = std.text.from_utf8_lossy(opts)
+    let parsed = try wa_parse_opts(opt_text)
+    match parsed {
+        .Ok(pair) => {
+            let options = pair.0
+            let format = pair.1
+            let parts_res = try wa_parse_bundle(pack)
+            match parts_res {
+                .Ok(parts) => {
+                    let engine_res = try open_bytes(parts.manifest, parts.det, parts.en, parts.ta, parts.en_chars, parts.ta_chars, move options)
+                    match engine_res {
+                        .Ok(engine) => {
+                            let page_res = try read(engine, image)
+                            match page_res {
+                                .Ok(page) => {
+                                    let text = render(page, format)
+                                    payload = std.bytes.of_str(text)
+                                },
+                                .Err(err) => {
+                                    status = 1u32
+                                    payload = std.bytes.of_str(err.message())
+                                },
+                            }
+                        },
+                        .Err(err) => {
+                            status = 1u32
+                            payload = std.bytes.of_str(err.message())
+                        },
+                    }
+                },
+                .Err(err) => {
+                    status = 1u32
+                    payload = std.bytes.of_str(err.message())
+                },
+            }
+        },
+        .Err(err) => {
+            status = 1u32
+            payload = std.bytes.of_str(err.message())
+        },
+    }
+    let need = 8u64 + payload.len()
+    if out.len() < need { return need }
+    wa_put_u32(mut out, 0u64, status)
+    wa_put_u32(mut out, 4u64, payload.len().to_u32())
+    let i = 0u64
+    while i < payload.len() {
+        out[8u64 + i] = payload[i]
+        i += 1u64
+    }
+    need
+}
+
+@export("hg_read")
+pub fn hg_read(pack: [u8], image: [u8], opts: [u8], mut out: [u8]) -> u64 {
+    hg_read_impl(pack, image, opts, mut out)
+}
+
+const HG_ROOT_TAG: u32 = 0x48470A31u32
+
+fn hg_version_value() -> u32 {
+    1u32
+}
+
+/// Version of the browser API contract.
+@export("hg_version")
+pub fn hg_version() -> u32 {
+    hg_version_value()
+}
+
+/// Keep-alive anchor for the wasm cdylib export set.
+@export("hg_root")
+pub fn hg_root(flag: u32) -> u32 {
+    if flag == HG_ROOT_TAG {
+        let a: [u8; 1] = [0u8]
+        let b: [u8; 1] = [0u8]
+        let c: [u8; 1] = [0u8]
+        let d: [u8; 1] = [0u8]
+        let _ = hg_read_impl(a, b, c, mut d)
+    }
+    HG_ROOT_TAG + hg_version_value()
+}

@@ -1,0 +1,81 @@
+namespace onnxrt
+
+// A channel plane in a pointwise convolution is a row of the right-hand
+// matrix. Start with the bias for Conv, or apply alpha and add C last for
+// Gemm. Vector lanes are independent columns, never terms of a reduction.
+@inline(always)
+priv fn store_four(mut y: [f64], at: u64, acc: simd<f64, 4>, alpha: Option<f64>) {
+    if alpha is .Some(scale) {
+        let c = std.simd.f64x4.load_slice(y, at)
+        std.simd.f64x4.store_slice(c + std.simd.f64x4.splat(scale) * acc, mut y, at)
+    } else { std.simd.f64x4.store_slice(acc, mut y, at) }
+}
+
+priv fn dense_rows(a: [f64], b: [f64], k: u64, cols: u64, bias: [f64], alpha: Option<f64>, mut y: [f64]) {
+    let rows = y.len() / cols
+    let row: u64 = 0
+    while row < rows {
+        let count: u64 = if rows - row >= 4 { 4 } else { 1 }
+        let j: u64 = 0
+        if count == 4 {
+            while cols - j >= 8 {
+                let v0 = std.simd.f64x4.splat(if bias.is_empty() { 0.0 } else { bias[row] })
+                let v1 = std.simd.f64x4.splat(if bias.is_empty() { 0.0 } else { bias[row + 1] })
+                let v2 = std.simd.f64x4.splat(if bias.is_empty() { 0.0 } else { bias[row + 2] })
+                let v3 = std.simd.f64x4.splat(if bias.is_empty() { 0.0 } else { bias[row + 3] })
+                let z0 = v0
+                let z1 = v1
+                let z2 = v2
+                let z3 = v3
+                for p in 0..k {
+                    let col = p * cols + j
+                    let lo = std.simd.f64x4.load_slice(b, col)
+                    let hi = std.simd.f64x4.load_slice(b, col + 4)
+                    let i = row * k + p
+                    let x0 = std.simd.f64x4.splat(a[i])
+                    let x1 = std.simd.f64x4.splat(a[i + k])
+                    let x2 = std.simd.f64x4.splat(a[i + 2 * k])
+                    let x3 = std.simd.f64x4.splat(a[i + 3 * k])
+                    v0 += x0 * lo
+                    z0 += x0 * hi
+                    v1 += x1 * lo
+                    z1 += x1 * hi
+                    v2 += x2 * lo
+                    z2 += x2 * hi
+                    v3 += x3 * lo
+                    z3 += x3 * hi
+                }
+                let d = row * cols + j
+                store_four(mut y, d, v0, alpha)
+                store_four(mut y, d + 4, z0, alpha)
+                store_four(mut y, d + cols, v1, alpha)
+                store_four(mut y, d + cols + 4, z1, alpha)
+                store_four(mut y, d + 2 * cols, v2, alpha)
+                store_four(mut y, d + 2 * cols + 4, z2, alpha)
+                store_four(mut y, d + 3 * cols, v3, alpha)
+                store_four(mut y, d + 3 * cols + 4, z3, alpha)
+                j += 8
+            }
+        }
+        // Partial tiles at the right and bottom edges.
+        for r in row..row + count {
+            let init = if bias.is_empty() { 0.0 } else { bias[r] }
+            let col = j
+            while cols - col >= 4 {
+                let v = std.simd.f64x4.splat(init)
+                for p in 0..k {
+                    v += std.simd.f64x4.splat(a[r * k + p]) * std.simd.f64x4.load_slice(b, p * cols + col)
+                }
+                store_four(mut y, r * cols + col, v, alpha)
+                col += 4
+            }
+            for c in col..cols {
+                let sum = init
+                for p in 0..k { sum += a[r * k + p] * b[p * cols + c] }
+                let at = r * cols + c
+                if alpha is .Some(scale) { y[at] += scale * sum } else { y[at] = sum }
+            }
+        }
+        row += count
+    }
+}

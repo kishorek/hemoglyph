@@ -1,0 +1,10 @@
+Package {
+    name: "hemoglyph"
+    version: "0.1.0"
+    entry: "hemoglyph.main"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "onnxrt", source: .Path { path: "vendor/onnxrt" }, caps: [.Clock, .Fs, .Scheduler] }
+    ]
+    ffi: Ffi { symbols: ["hg_*"] }
+}

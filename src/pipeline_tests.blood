@@ -1,0 +1,34 @@
+namespace hemoglyph
+
+test "page_stats counts lines, tables and cells" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(Line { text: "a".clone(), box: Quad.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32), script: .English, confidence: 0.9f32 })
+    let cells: Vec<Cell> = Vec.new()
+    cells.push(Cell { row: 0u32, col: 0u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32), text: "x".clone(), confidence: 0.9f32 })
+    cells.push(Cell { row: 0u32, col: 1u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(10.0f32, 0.0f32, 20.0f32, 10.0f32), text: "y".clone(), confidence: 0.9f32 })
+    let tables: Vec<Table> = [Table { rows: 1u32, cols: 2u32, cells, box: Quad.rect(0.0f32, 0.0f32, 20.0f32, 10.0f32) }]
+    let blocks: Vec<Block> = Vec.new()
+    blocks.push(Block.Paragraph(lines))
+    blocks.push(Block.Table(tables[0u64].clone()))
+    let page = Page { width: 100u32, height: 100u32, blocks, warnings: [], timings: [] }
+    let (n_lines, n_tables, n_cells) = page_stats(page)
+    assert n_lines == 1u64 && n_tables == 1u64 && n_cells == 2u64
+}
+
+test "open_bytes rejects a bad checksum before inference" {
+    let spec = ModelSpec {
+        file: "m.onnx".clone(), blake3: "0000000000000000000000000000000000000000000000000000000000000000".clone(),
+        chars: "".clone(), license: "Apache-2.0".clone(), input_height: 48u32, input_width: 3200u32,
+        mean: [0.5f64, 0.5f64, 0.5f64], std: [0.5f64, 0.5f64, 0.5f64],
+        scale: 1.0f64, thresh: 0.3f64, box_thresh: 0.6f64, unclip_ratio: 1.5f64, limit_side_len: 960u32,
+    }
+    let manifest = Manifest {
+        name: "bad".clone(), version: "1".clone(), license: "Apache-2.0".clone(), source: "test".clone(),
+        det: spec.clone(), rec_en: spec.clone(), rec_ta: spec.clone(), table: spec.clone(),
+    }
+    let text = std.json.encode(manifest)
+    let bytes: Vec<u8> = [1u8, 2u8, 3u8, 4u8].to_vec()
+    let r = try open_bytes(text, bytes.clone(), bytes.clone(), bytes.clone(), "".clone(), "".clone(), Options.default())
+    assert r.is_err()
+    assert (r.err() ?? OcrError.Cancelled) is .ModelInvalid
+}

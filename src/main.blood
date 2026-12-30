@@ -1,0 +1,31 @@
+namespace hemoglyph
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let o = match (try parse_args(args)) {
+            .Ok(v) => v,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("hemoglyph: ${e.message}")
+                std.sys.Stdio.eprintln("")
+                std.sys.Stdio.write_out(usage()) ?? ()
+                return 2u8
+            },
+        }
+        if o.help {
+            std.sys.Stdio.write_out(usage()) ?? ()
+            return 0u8
+        }
+        if o.version {
+            std.sys.Stdio.write_out("hemoglyph 0.1.0\n") ?? ()
+            return 0u8
+        }
+        match (try execute(o)) {
+            .Ok(_) => 0u8,
+            .Err(f) => {
+                std.sys.Stdio.eprintln("hemoglyph: ${f.message}")
+                1u8
+            },
+        }
+    }
+}

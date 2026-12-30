@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Hemoglyph — English and Tamil OCR in the browser</title>
+<style>
+  :root {
+    --paper: #f4f0e8;
+    --card: #fffdf8;
+    --ink: #1f1c18;
+    --muted: #6a6258;
+    --line: #d9d0c0;
+    --line-strong: #b9ad98;
+    --accent: #1c5d52;
+    --accent-dark: #14443c;
+    --accent-soft: #e7f0ed;
+    --gold: #7a5a1e;
+    --error-bg: #fbede8;
+    --error-line: #deb9ac;
+    --error-ink: #8a2e1b;
+    --ok: #2a6a52;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --ui: system-ui, -apple-system, "Segoe UI", "Noto Sans Tamil", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--ink); font-family: var(--ui); font-size: 16px; line-height: 1.55;
+    background: var(--paper);
+    background-image: linear-gradient(180deg, rgba(255,255,255,.6), transparent 220px);
+  }
+  .wrap { width: min(900px, 100% - 32px); margin: 0 auto; padding: 28px 0 56px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid var(--line-strong); padding-bottom: 14px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -.02em; }
+  h1 span { color: var(--accent); }
+  .tag { color: var(--muted); font-size: 13.5px; }
+  .lede { margin: 14px 0 0; color: var(--muted); max-width: 68ch; }
+  .card {
+    margin-top: 20px; padding: 20px; background: var(--card);
+    border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px;
+    box-shadow: 0 1px 0 #fff inset, 0 10px 24px -22px rgba(40, 30, 10, .5);
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  label { font-size: 13.5px; font-weight: 650; color: #40382e; }
+  .hint { font-weight: 450; color: var(--muted); margin-left: 5px; }
+  input[type=file], select {
+    width: 100%; font: inherit; font-size: 14.5px; color: var(--ink);
+    background: #fffefb; border: 1px solid var(--line-strong); border-radius: 7px; padding: 8px 10px;
+  }
+  input[type=file]::file-selector-button {
+    font: inherit; font-size: 13.5px; font-weight: 600; margin-right: 10px; cursor: pointer;
+    border: 1px solid var(--line-strong); border-radius: 6px; padding: 5px 10px;
+    background: #f5f0e5; color: var(--ink);
+  }
+  select:focus-visible, input:focus-visible, button:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--gold); outline-offset: 2px;
+  }
+  .options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+  @media (max-width: 640px) { .options { grid-template-columns: 1fr 1fr; } }
+  .actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 18px; }
+  button.primary {
+    appearance: none; cursor: pointer; font: inherit; font-weight: 700; font-size: 15.5px;
+    padding: 10px 20px; border-radius: 8px; color: #fffdf8; background: #1b5d52;
+    border: 1px solid var(--accent-dark); box-shadow: 0 2px 0 var(--accent-dark);
+  }
+  button.primary:hover { background: #164f46; }
+  button.primary:active { transform: translateY(1px); box-shadow: 0 1px 0 var(--accent-dark); }
+  button.primary:disabled { background: #c5bca9; border-color: #aca28f; color: #4a4338; box-shadow: 0 2px 0 #aca28f; cursor: not-allowed; }
+  button.ghost {
+    appearance: none; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600;
+    padding: 8px 14px; border-radius: 7px; color: var(--accent-dark);
+    background: var(--accent-soft); border: 1px solid #b9d0c8;
+  }
+  .note { color: var(--muted); font-size: 13px; }
+  .status { margin-top: 16px; padding: 10px 13px; border-radius: 8px; background: #f0ece2; border: 1px solid var(--line); color: #4a4338; font-size: 14px; }
+  .status.error { background: var(--error-bg); border-color: var(--error-line); color: var(--error-ink); }
+  .status.ok { background: var(--accent-soft); border-color: #b9d0c8; color: #214d42; }
+  .output-wrap { margin-top: 18px; }
+  .output-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+  .output-head h2 { margin: 0; font-size: 15px; }
+  textarea {
+    width: 100%; min-height: 300px; resize: vertical; padding: 14px;
+    font-family: var(--mono); font-size: 13px; line-height: 1.55; color: var(--ink);
+    background: #fffefb; border: 1px solid var(--line-strong); border-radius: 8px;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  footer { margin-top: 26px; color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Hemo<span>glyph</span></h1>
+    <span class="tag">English + Tamil OCR · Blood ONNX runtime · runs locally in your browser</span>
+  </header>
+  <p class="lede">Choose the model bundle and a page image. Everything stays in this tab; no file is uploaded.</p>
+
+  <div class="card">
+    <div class="grid">
+      <div class="field">
+        <label for="models">Model bundle <span class="hint">.hgm (about 21 MB)</span></label>
+        <input id="models" type="file" accept=".hgm,application/octet-stream">
+      </div>
+      <div class="field">
+        <label for="image">Page image <span class="hint">PNG or JPEG</span></label>
+        <input id="image" type="file" accept="image/png,image/jpeg">
+      </div>
+    </div>
+    <div class="options">
+      <div class="field">
+        <label for="lang">Language</label>
+        <select id="lang">
+          <option value="ta,en">Tamil + English</option>
+          <option value="ta">Tamil</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="tables">Tables</label>
+        <select id="tables">
+          <option value="auto">Auto</option>
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="format">Output</label>
+        <select id="format">
+          <option value="markdown">Markdown</option>
+          <option value="text">Plain text</option>
+          <option value="html">HTML</option>
+          <option value="csv">CSV</option>
+          <option value="json">JSON</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="deskew">Skew</label>
+        <select id="deskew">
+          <option value="1">Correct</option>
+          <option value="0">Leave as is</option>
+        </select>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="run" class="primary" disabled>Read page</button>
+      <button id="loadBundle" class="ghost" disabled>Load bundled model (21 MB)</button>
+      <span id="engine" class="note">Loading WebAssembly module…</span>
+    </div>
+    <div id="status" class="status" hidden></div>
+    <div class="output-wrap">
+      <div class="output-head">
+        <h2>Result</h2>
+        <div>
+          <button id="copy" class="ghost" disabled>Copy</button>
+          <button id="download" class="ghost" disabled>Download</button>
+        </div>
+      </div>
+      <textarea id="output" spellcheck="false" placeholder="The recognised text appears here."></textarea>
+    </div>
+  </div>
+  <footer>Model pack: PP-OCRv5 mobile (detection, English and Tamil recognition), Apache-2.0. Tables in this build are read from ruled lines; borderless tables return text with a warning.</footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var WASM_B64 = "__HEMOGLYPH_WASM_BASE64__";
+  var ex = null, ready = false, busy = false, bundledPack = null;
+  var $ = function (id) { return document.getElementById(id); };
+  var statusEl = $("status");
+
+  function setStatus(text, kind) {
+    if (!text) { statusEl.hidden = true; return; }
+    statusEl.hidden = false;
+    statusEl.textContent = text;
+    statusEl.className = "status" + (kind ? " " + kind : "");
+  }
+  function b64ToBytes(b64) {
+    var bin = atob(b64), n = bin.length, out = new Uint8Array(n);
+    for (var i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function updateReady() {
+    var hasModel = bundledPack !== null || $("models").files.length > 0;
+    var ok = ready && hasModel && $("image").files.length > 0;
+    $("run").disabled = !ok || busy;
+    $("loadBundle").disabled = !ready || busy || bundledPack !== null;
+  }
+  function readFile(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(new Uint8Array(r.result)); };
+      r.onerror = function () { reject(new Error("Cannot read " + file.name)); };
+      r.readAsArrayBuffer(file);
+    });
+  }
+  function alloc(n) {
+    var p = ex.blood_alloc(Math.max(n, 1), 16) >>> 0;
+    if (!p) throw new Error("Out of WebAssembly memory");
+    return p;
+  }
+  function runOcr(pack, image, optsText) {
+    var opts = new TextEncoder().encode(optsText);
+    var pp = alloc(pack.length), ip = alloc(image.length), op = alloc(opts.length);
+    var mem = ex.memory.buffer;
+    new Uint8Array(mem, pp, pack.length).set(pack);
+    new Uint8Array(mem, ip, image.length).set(image);
+    new Uint8Array(mem, op, opts.length).set(opts);
+    var cap = 1 << 20, outp = alloc(cap);
+    var t0 = performance.now();
+    var need = Number(ex.hg_read(pp, pack.length, ip, image.length, op, opts.length, outp, cap));
+    if (need > cap) {
+      cap = need;
+      outp = alloc(cap);
+      need = Number(ex.hg_read(pp, pack.length, ip, image.length, op, opts.length, outp, cap));
+    }
+    var elapsed = performance.now() - t0;
+    mem = ex.memory.buffer;
+    var dv = new DataView(mem, outp, 8);
+    var status = dv.getUint32(0, true), plen = dv.getUint32(4, true);
+    var payload = new TextDecoder("utf-8").decode(new Uint8Array(mem, outp + 8, plen));
+    try { ex.blood_free(pp); ex.blood_free(ip); ex.blood_free(op); ex.blood_free(outp); } catch (e) {}
+    if (status !== 0) throw new Error(payload || "OCR failed");
+    return { text: payload, ms: elapsed };
+  }
+
+  try {
+    var wasmBytes = b64ToBytes(WASM_B64);
+    WebAssembly.instantiate(wasmBytes, {}).then(function (res) {
+      ex = res.instance.exports;
+      ready = true;
+      $("engine").textContent = "WebAssembly ready · API v" + ex.hg_version();
+      $("loadBundle").disabled = false;
+      updateReady();
+    }).catch(function (err) {
+      $("engine").textContent = "WebAssembly failed to load: " + err.message;
+    });
+  } catch (err) {
+    $("engine").textContent = "WebAssembly failed to load: " + err.message;
+  }
+
+  $("models").addEventListener("change", function () {
+    if ($("models").files.length > 0) bundledPack = null;
+    updateReady();
+  });
+  $("image").addEventListener("change", updateReady);
+
+  $("loadBundle").addEventListener("click", function () {
+    if (!ready || busy) return;
+    $("loadBundle").disabled = true;
+    setStatus("Downloading the bundled PP-OCRv5 model pack (about 21 MB). It runs locally once loaded.", "");
+    fetch("./hemoglyph-ppocrv5-mobile.hgm").then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.arrayBuffer();
+    }).then(function (buf) {
+      bundledPack = new Uint8Array(buf);
+      $("models").value = "";
+      setStatus("Bundled model loaded (" + (bundledPack.length / 1e6).toFixed(1) + " MB). Choose a page image and press Read page.", "ok");
+      updateReady();
+    }).catch(function (err) {
+      setStatus("Cannot load the bundled model here (" + err.message + "). Pick the .hgm file manually instead.", "error");
+      $("loadBundle").disabled = false;
+    });
+  });
+
+  $("run").addEventListener("click", function () {
+    if (busy || !ready) return;
+    busy = true;
+    updateReady();
+    $("run").textContent = "Reading…";
+    setStatus("Loading model bundle and running detection and recognition. This can take a few seconds on CPU.", "");
+    var modelFile = $("models").files[0], imageFile = $("image").files[0];
+    var packPromise = modelFile ? readFile(modelFile) : Promise.resolve(bundledPack);
+    Promise.all([packPromise, readFile(imageFile)]).then(function (files) {
+      var opts = [
+        "lang=" + $("lang").value,
+        "tables=" + $("tables").value,
+        "format=" + $("format").value,
+        "deskew=" + $("deskew").value,
+        "min_confidence=0.5"
+      ].join("\n") + "\n";
+      var result = runOcr(files[0], files[1], opts);
+      $("output").value = result.text;
+      $("copy").disabled = false;
+      $("download").disabled = false;
+      setStatus("Done in " + (result.ms / 1000).toFixed(2) + " s · " + result.text.length + " characters", "ok");
+    }).catch(function (err) {
+      setStatus("Error: " + (err && err.message ? err.message : String(err)), "error");
+    }).then(function () {
+      busy = false;
+      $("run").textContent = "Read page";
+      updateReady();
+    });
+  });
+
+  $("copy").addEventListener("click", function () {
+    var text = $("output").value;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { setStatus("Copied to clipboard.", "ok"); });
+    } else {
+      $("output").select(); document.execCommand("copy");
+    }
+  });
+  $("download").addEventListener("click", function () {
+    var fmt = $("format").value;
+    var ext = { markdown: "md", text: "txt", html: "html", csv: "csv", json: "json" }[fmt] || "txt";
+    var mime = { markdown: "text/markdown", text: "text/plain", html: "text/html", csv: "text/csv", json: "application/json" }[fmt] || "text/plain";
+    var blob = new Blob([$("output").value], { type: mime + ";charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "hemoglyph." + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,169 @@
+namespace hemoglyph
+
+fn tt_canvas(w: u32, h: u32) -> GrayImage {
+    GrayImage { w, h, gray: Vec.filled(w.to_u64() * h.to_u64(), 255u8) }
+}
+
+fn tt_set(mut g: GrayImage, x: u32, y: u32, v: u8) {
+    let idx = y.to_u64() * g.w.to_u64() + x.to_u64()
+    let arr = g.gray.view_of_mut()
+    arr[idx] = v
+}
+
+fn tt_h(mut g: GrayImage, y: u32, x0: u32, x1: u32) {
+    let t = 0u32
+    while t < 3u32 {
+        let x = x0
+        while x < x1 {
+            if x < g.w && y + t < g.h { tt_set(mut g, x, y + t, 0u8) }
+            x += 1u32
+        }
+        t += 1u32
+    }
+}
+
+fn tt_v(mut g: GrayImage, x: u32, y0: u32, y1: u32) {
+    let t = 0u32
+    while t < 3u32 {
+        let y = y0
+        while y < y1 {
+            if y < g.h && x + t < g.w { tt_set(mut g, x + t, y, 0u8) }
+            y += 1u32
+        }
+        t += 1u32
+    }
+}
+
+fn tt_line(text: str, x0: f32, y0: f32, x1: f32, y1: f32) -> Line {
+    Line { text: text.clone(), box: Quad.rect(x0, y0, x1, y1), script: .English, confidence: 0.95f32 }
+}
+
+fn tt_grid(mut g: GrayImage, xs: [u32], ys: [u32]) {
+    for y in ys { tt_h(mut g, y, xs[0u64], xs[xs.len() - 1u64] + 3u32) }
+    for x in xs { tt_v(mut g, x, ys[0u64], ys[ys.len() - 1u64] + 3u32) }
+}
+
+test "detect ruled 2x2 table and map cells" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_grid(mut g, [100u32, 300u32, 500u32], [100u32, 200u32, 300u32])
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("A", 120.0f32, 120.0f32, 180.0f32, 160.0f32))
+    lines.push(tt_line("B", 320.0f32, 120.0f32, 380.0f32, 160.0f32))
+    lines.push(tt_line("C", 120.0f32, 220.0f32, 180.0f32, 260.0f32))
+    lines.push(tt_line("D", 320.0f32, 220.0f32, 380.0f32, 260.0f32))
+    lines.push(tt_line("Outside", 120.0f32, 340.0f32, 300.0f32, 380.0f32))
+    let res = extract_tables(g, lines, .Auto)
+    assert res.tables.len() == 1u64
+    let t = res.tables[0u64]
+    assert t.rows == 2u32 && t.cols == 2u32
+    assert t.cells.len() == 4u64
+    assert t.cells[0u64].text == "A" && t.cells[0u64].row == 0u32 && t.cells[0u64].col == 0u32
+    assert t.cells[1u64].text == "B" && t.cells[1u64].col == 1u32
+    assert t.cells[2u64].text == "C" && t.cells[2u64].row == 1u32
+    assert t.cells[3u64].text == "D"
+    assert res.lines.len() == 1u64 && res.lines[0u64].text == "Outside"
+    assert res.warnings.len() == 0u64
+}
+
+test "missing internal ruling merges cells into colspan" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_h(mut g, 100u32, 100u32, 503u32)
+    tt_h(mut g, 200u32, 100u32, 503u32)
+    tt_h(mut g, 300u32, 100u32, 503u32)
+    tt_v(mut g, 100u32, 100u32, 303u32)
+    tt_v(mut g, 500u32, 100u32, 303u32)
+    tt_v(mut g, 300u32, 200u32, 303u32) // only between the bottom row cells
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("Header", 120.0f32, 120.0f32, 280.0f32, 160.0f32))
+    lines.push(tt_line("C", 120.0f32, 220.0f32, 180.0f32, 260.0f32))
+    lines.push(tt_line("D", 320.0f32, 220.0f32, 380.0f32, 260.0f32))
+    let res = extract_tables(g, lines, .Auto)
+    assert res.tables.len() == 1u64
+    let t = res.tables[0u64]
+    assert t.rows == 2u32 && t.cols == 2u32
+    assert t.cells.len() == 3u64
+    let header = t.cells[0u64]
+    assert header.text == "Header" && header.row == 0u32 && header.col == 0u32
+    assert header.row_span == 1u32 && header.col_span == 2u32
+    assert t.cells[1u64].text == "C" && t.cells[1u64].row == 1u32
+    assert t.cells[2u64].text == "D" && t.cells[2u64].col == 1u32
+}
+
+test "missing horizontal ruling merges rows into rowspan" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_h(mut g, 100u32, 100u32, 503u32)
+    tt_h(mut g, 300u32, 100u32, 503u32)
+    tt_v(mut g, 100u32, 100u32, 303u32)
+    tt_v(mut g, 300u32, 100u32, 303u32)
+    tt_v(mut g, 500u32, 100u32, 303u32)
+    tt_h(mut g, 200u32, 300u32, 503u32) // only between right column cells
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("Tall", 120.0f32, 150.0f32, 200.0f32, 190.0f32))
+    lines.push(tt_line("Top", 320.0f32, 120.0f32, 380.0f32, 160.0f32))
+    lines.push(tt_line("Bottom", 320.0f32, 220.0f32, 400.0f32, 260.0f32))
+    let res = extract_tables(g, lines, .Auto)
+    assert res.tables.len() == 1u64
+    let t = res.tables[0u64]
+    assert t.cells.len() == 3u64
+    let tall = t.cells[0u64]
+    assert tall.text == "Tall" && tall.row == 0u32 && tall.col == 0u32
+    assert tall.row_span == 2u32 && tall.col_span == 1u32
+}
+
+test "3x3 grid produces nine cells" {
+    let g = tt_canvas(600u32, 500u32)
+    tt_grid(mut g, [80u32, 180u32, 280u32, 380u32], [80u32, 180u32, 280u32, 380u32])
+    let lines: Vec<Line> = Vec.new()
+    let r = 0u32
+    while r < 3u32 {
+        let c = 0u32
+        while c < 3u32 {
+            let x = 80u32 + c * 100u32
+            let y = 80u32 + r * 100u32
+            lines.push(tt_line("x", (x + 20u32).to_f32(), (y + 20u32).to_f32(), (x + 70u32).to_f32(), (y + 60u32).to_f32()))
+            c += 1u32
+        }
+        r += 1u32
+    }
+    let res = extract_tables(g, lines, .Auto)
+    assert res.tables.len() == 1u64
+    assert res.tables[0u64].rows == 3u32 && res.tables[0u64].cols == 3u32
+    assert res.tables[0u64].cells.len() == 9u64
+    assert res.lines.len() == 0u64
+}
+
+test "page frame with no internal rulings is not a table" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_grid(mut g, [100u32, 500u32], [100u32, 300u32])
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("Text", 120.0f32, 150.0f32, 300.0f32, 190.0f32))
+    let res = extract_tables(g, lines.clone(), .On)
+    assert res.tables.len() == 0u64
+    assert res.lines.len() == 1u64
+    assert res.warnings.len() >= 1u64
+}
+
+test "ruled table with no matched text returns lines without table" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_grid(mut g, [100u32, 300u32, 500u32], [100u32, 200u32, 300u32])
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("Far", 10.0f32, 10.0f32, 80.0f32, 50.0f32))
+    let res = extract_tables(g, lines, .Auto)
+    assert res.tables.len() == 0u64
+    assert res.lines.len() == 1u64
+}
+
+test "table extraction can be disabled" {
+    let g = tt_canvas(600u32, 420u32)
+    tt_grid(mut g, [100u32, 300u32, 500u32], [100u32, 200u32, 300u32])
+    let lines: Vec<Line> = Vec.new()
+    lines.push(tt_line("A", 120.0f32, 120.0f32, 180.0f32, 160.0f32))
+    let res = extract_tables(g, lines, .Off)
+    assert res.tables.len() == 0u64 && res.lines.len() == 1u64 && res.warnings.len() == 0u64
+}
+
+test "blank page returns lines untouched" {
+    let g = tt_canvas(100u32, 100u32)
+    let res = extract_tables(g, [], .Auto)
+    assert res.tables.len() == 0u64
+}

@@ -1,0 +1,178 @@
+namespace hemoglyph
+
+const TA_VOWEL_AA: u32 = 0x0BBEu32
+const TA_VOWEL_E: u32 = 0x0BC6u32
+const TA_VOWEL_EE: u32 = 0x0BC7u32
+const TA_AU_LENGTH: u32 = 0x0BD7u32
+const TA_PULLI: u32 = 0x0BCDu32
+
+pub fn is_tamil_scalar(u: u32) -> bool {
+    u >= 0x0B80u32 && u <= 0x0BFFu32
+}
+
+pub fn is_tamil_consonant(u: u32) -> bool {
+    u >= 0x0B95u32 && u <= 0x0BB9u32
+}
+
+pub fn is_tamil_vowel_sign(u: u32) -> bool {
+    (u >= 0x0BBEu32 && u <= 0x0BCCu32) || u == 0x0BD7u32
+}
+
+pub fn is_latin_letter(u: u32) -> bool {
+    (u >= 0x41u32 && u <= 0x5Au32) || (u >= 0x61u32 && u <= 0x7Au32) || (u >= 0xC0u32 && u <= 0x24Fu32)
+}
+
+fn push_norm_scalar(mut out: str, u: u32) {
+    out.push_scalar(u)
+}
+
+/// Normalise text to NFC for the scripts Hemoglyph emits.
+/// Tamil split vowels (ெ + ா, ே + ா, ெ + ௗ) are composed to single scalars;
+/// other scalars pass through unchanged.
+pub fn normalize_nfc(text: str) -> str {
+    let scalars: Vec<u32> = Vec.new()
+    for c in text.chars() {
+        let u: u32 = c
+        scalars.push(u)
+    }
+    let out = ""
+    let i = 0u64
+    while i < scalars.len() {
+        let u = scalars[i]
+        if u == TA_VOWEL_E && i + 1u64 < scalars.len() && scalars[i + 1u64] == TA_VOWEL_AA {
+            push_norm_scalar(mut out, 0x0BCAu32) // ொ
+            i += 2u64
+        } else if u == TA_VOWEL_EE && i + 1u64 < scalars.len() && scalars[i + 1u64] == TA_VOWEL_AA {
+            push_norm_scalar(mut out, 0x0BCBu32) // ோ
+            i += 2u64
+        } else if u == TA_VOWEL_E && i + 1u64 < scalars.len() && scalars[i + 1u64] == TA_AU_LENGTH {
+            push_norm_scalar(mut out, 0x0BCCu32) // ௌ
+            i += 2u64
+        } else {
+            push_norm_scalar(mut out, u)
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Return human-readable Tamil validity notes. Invalid signs are flagged, never dropped.
+pub fn tamil_issues(text: str) -> Vec<str> {
+    let issues: Vec<str> = Vec.new()
+    let scalars: Vec<u32> = Vec.new()
+    for c in text.chars() {
+        let u: u32 = c
+        scalars.push(u)
+    }
+    let i = 0u64
+    while i < scalars.len() {
+        let u = scalars[i]
+        if is_tamil_vowel_sign(u) || u == TA_PULLI {
+            let ok = i > 0u64 && (is_tamil_consonant(scalars[i - 1u64]) || is_tamil_vowel_sign(scalars[i - 1u64]))
+            if !ok {
+                let what = if u == TA_PULLI { "pulli" } else { "vowel sign" }
+                let pos = i + 1u64
+                issues.push("Tamil ${what} at scalar ${pos} has no consonant before it")
+            }
+        }
+        i += 1u64
+    }
+    issues
+}
+
+pub fn is_tamil_valid(text: str) -> bool {
+    tamil_issues(text).len() == 0u64
+}
+
+pub fn tamil_scalar_count(text: str) -> u64 {
+    let n = 0u64
+    for c in text.chars() {
+        let u: u32 = c
+        if is_tamil_scalar(u) { n += 1u64 }
+    }
+    n
+}
+
+pub fn latin_letter_count(text: str) -> u64 {
+    let n = 0u64
+    for c in text.chars() {
+        let u: u32 = c
+        if is_latin_letter(u) { n += 1u64 }
+    }
+    n
+}
+
+/// Classify a recognised line by its letters. Digits and punctuation are ignored.
+pub fn classify_script(text: str) -> Script {
+    let ta = tamil_scalar_count(text)
+    let en = latin_letter_count(text)
+    if ta > 0u64 && en > 0u64 { .Mixed }
+    else if ta > 0u64 { .Tamil }
+    else { .English }
+}
+
+pub fn Script.name(s: Script) -> str {
+    match s {
+        .English => "en",
+        .Tamil => "ta",
+        .Mixed => "mixed",
+    }
+}
+
+pub fn looks_latin(text: str) -> bool {
+    latin_letter_count(text) > tamil_scalar_count(text)
+}
+
+/// Collapse runs of ASCII whitespace and trim ends; keep single newlines as spaces.
+pub fn normalize_spaces(text: str) -> str {
+    let out = ""
+    let pending = false
+    for c in text.chars() {
+        let cu: u32 = c
+        let ws = cu == 0x20u32 || cu == 0x09u32 || cu == 0x0Au32 || cu == 0x0Du32 || cu == 0x0Bu32 || cu == 0x0Cu32
+        if ws {
+            pending = true
+        } else {
+            if pending && out.len() > 0u64 { out.push(" ") }
+            out.push_scalar(cu)
+            pending = false
+        }
+    }
+    out
+}
+
+/// Clean a recognised line for output while keeping its text intact.
+pub fn clean_text(text: str) -> str {
+    apply_context_fixes(normalize_nfc(normalize_spaces(text)))
+}
+
+/// Replace look-alike sequences only when context makes the choice unambiguous.
+/// Kept deliberately conservative: no dictionary substitution of names or numbers.
+pub fn apply_context_fixes(text: str) -> str {
+    // A standalone Tamil vowel sign ா directly after a space is almost always ர.
+    let out = ""
+    let chars: Vec<u32> = Vec.new()
+    for c in text.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let i = 0u64
+    while i < chars.len() {
+        let u = chars[i]
+        if u == TA_VOWEL_AA && (i == 0u64 || chars[i - 1u64] == 0x20u32) && (i + 1u64 == chars.len() || chars[i + 1u64] == 0x20u32) {
+            out.push_scalar(0x0BB0u32) // ர
+        } else {
+            out.push_scalar(u)
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn has_latin_or_digit(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if is_latin_letter(u) || (u >= 0x30u32 && u <= 0x39u32) { return true }
+    }
+    false
+}

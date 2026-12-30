@@ -1,0 +1,102 @@
+namespace hemoglyph
+
+fn lline(text: str, x0: f32, y0: f32, x1: f32, y1: f32) -> Line {
+    Line { text: text.clone(), box: Quad.rect(x0, y0, x1, y1), script: .English, confidence: 0.9f32 }
+}
+
+fn ltable(y0: f32, y1: f32) -> Table {
+    let cells: Vec<Cell> = Vec.new()
+    cells.push(Cell { row: 0u32, col: 0u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(50.0f32, y0, 950.0f32, y1), text: "T".clone(), confidence: 0.9f32 })
+    Table { rows: 1u32, cols: 1u32, cells, box: Quad.rect(50.0f32, y0, 950.0f32, y1) }
+}
+
+fn block_texts(blocks: [Block]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for b in blocks {
+        match b {
+            .Paragraph(lines) => {
+                let s = ""
+                for l in lines { s.push(l.text.clone()) }
+                out.push(s)
+            },
+            .Table(_) => out.push("<table>".clone()),
+        }
+    }
+    out
+}
+
+test "two columns read left column then right column" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("L1", 50.0f32, 100.0f32, 450.0f32, 120.0f32))
+    lines.push(lline("L2", 50.0f32, 130.0f32, 450.0f32, 150.0f32))
+    lines.push(lline("L3", 50.0f32, 160.0f32, 450.0f32, 180.0f32))
+    lines.push(lline("R1", 550.0f32, 100.0f32, 950.0f32, 120.0f32))
+    lines.push(lline("R2", 550.0f32, 130.0f32, 950.0f32, 150.0f32))
+    lines.push(lline("R3", 550.0f32, 160.0f32, 950.0f32, 180.0f32))
+    let blocks = layout_page(1000u32, 400u32, lines, [])
+    let texts = block_texts(blocks.view_of())
+    assert texts.len() == 2u64
+    assert texts[0u64] == "L1L2L3"
+    assert texts[1u64] == "R1R2R3"
+}
+
+test "full-width header comes before columns" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("HEADER", 50.0f32, 40.0f32, 950.0f32, 60.0f32))
+    lines.push(lline("L1", 50.0f32, 100.0f32, 450.0f32, 120.0f32))
+    lines.push(lline("L2", 50.0f32, 130.0f32, 450.0f32, 150.0f32))
+    lines.push(lline("R1", 550.0f32, 100.0f32, 950.0f32, 120.0f32))
+    lines.push(lline("R2", 550.0f32, 130.0f32, 950.0f32, 150.0f32))
+    let blocks = layout_page(1000u32, 400u32, lines, [])
+    let texts = block_texts(blocks.view_of())
+    assert texts.len() == 3u64
+    assert texts[0u64] == "HEADER"
+    assert texts[1u64] == "L1L2"
+    assert texts[2u64] == "R1R2"
+}
+
+test "table splits paragraphs and keeps position" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("Before", 50.0f32, 80.0f32, 300.0f32, 100.0f32))
+    lines.push(lline("After", 50.0f32, 330.0f32, 300.0f32, 350.0f32))
+    let tables: Vec<Table> = [ltable(150.0f32, 280.0f32)]
+    let blocks = layout_page(1000u32, 500u32, lines, tables)
+    let texts = block_texts(blocks.view_of())
+    assert texts.len() == 3u64
+    assert texts[0u64] == "Before"
+    assert texts[1u64] == "<table>"
+    assert texts[2u64] == "After"
+}
+
+test "same-row fragments merge with a space" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("Hello", 50.0f32, 100.0f32, 130.0f32, 120.0f32))
+    lines.push(lline("World", 140.0f32, 100.0f32, 230.0f32, 120.0f32))
+    let blocks = layout_page(1000u32, 200u32, lines, [])
+    let texts = block_texts(blocks.view_of())
+    assert texts.len() == 1u64
+    assert texts[0u64] == "Hello World"
+}
+
+test "large vertical gap starts a new paragraph" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("One", 50.0f32, 100.0f32, 150.0f32, 120.0f32))
+    lines.push(lline("Two", 50.0f32, 170.0f32, 150.0f32, 190.0f32))
+    let blocks = layout_page(1000u32, 300u32, lines, [])
+    let texts = block_texts(blocks.view_of())
+    assert texts.len() == 2u64
+    assert texts[0u64] == "One"
+    assert texts[1u64] == "Two"
+}
+
+test "indented line starts a new paragraph" {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(lline("Body line", 50.0f32, 100.0f32, 400.0f32, 120.0f32))
+    lines.push(lline("Indented", 120.0f32, 126.0f32, 400.0f32, 146.0f32))
+    let blocks = layout_page(1000u32, 300u32, lines, [])
+    assert blocks.len() == 2u64
+}
+
+test "empty page has no blocks" {
+    assert layout_page(800u32, 600u32, [], []).len() == 0u64
+}

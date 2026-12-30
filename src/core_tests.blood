@@ -1,0 +1,70 @@
+namespace hemoglyph
+
+test "quad geometry" {
+    let q = Quad.rect(10.0f32, 20.0f32, 50.0f32, 60.0f32)
+    assert q.left() == 10.0f32
+    assert q.top() == 20.0f32
+    assert q.right() == 50.0f32
+    assert q.bottom() == 60.0f32
+    assert q.width() == 40.0f32
+    assert q.height() == 40.0f32
+    assert q.area() == 1600.0f32
+    assert q.contains(30.0f32, 30.0f32)
+    assert !q.contains(5.0f32, 30.0f32)
+}
+
+test "quad overlap and union" {
+    let a = Quad.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32)
+    let b = Quad.rect(5.0f32, 5.0f32, 15.0f32, 15.0f32)
+    assert a.overlap_area(b) == 25.0f32
+    let u = a.union(b)
+    assert u.left() == 0.0f32 && u.top() == 0.0f32 && u.right() == 15.0f32 && u.bottom() == 15.0f32
+    let c = Quad.rect(30.0f32, 30.0f32, 40.0f32, 40.0f32)
+    assert a.overlap_area(c) == 0.0f32
+    assert a.iou(a) == 1.0f32
+}
+
+test "quad expand and clamp" {
+    let q = Quad.rect(5.0f32, 5.0f32, 20.0f32, 20.0f32).expand(3.0f32, 2.0f32)
+    assert q.left() == 2.0f32 && q.top() == 3.0f32 && q.right() == 23.0f32 && q.bottom() == 22.0f32
+    let c = q.clamp_to(18u32, 16u32)
+    assert c.left() == 2.0f32 && c.right() == 18.0f32 && c.bottom() == 16.0f32
+}
+
+test "parse language list" {
+    assert (parse_lang("en").ok() ?? .Both) is .En
+    assert (parse_lang("ta").ok() ?? .Both) is .Ta
+    assert (parse_lang("ta,en").ok() ?? .Ta) is .Both
+    assert (parse_lang("Tamil, English").ok() ?? .Ta) is .Both
+    let r = parse_lang("fr")
+    assert r.is_err()
+    let e = r.err() ?? ""
+    assert e.contains("fr")
+    assert parse_lang("").is_err()
+}
+
+test "parse table mode" {
+    assert (parse_table_mode("auto").ok() ?? .Off) is .Auto
+    assert (parse_table_mode("on").ok() ?? .Off) is .On
+    assert (parse_table_mode("off").ok() ?? .On) is .Off
+    assert parse_table_mode("maybe").is_err()
+}
+
+test "options defaults" {
+    let o = Options.default()
+    assert o.lang is .Both
+    assert o.tables is .Auto
+    assert o.deskew
+    assert o.use_english() && o.use_tamil()
+    let en = Options { lang: .En }
+    assert en.use_english() && !en.use_tamil()
+    let ta = Options { lang: .Ta }
+    assert ta.use_tamil() && !ta.use_english()
+}
+
+test "error messages are stable and non-empty" {
+    assert OcrError.BadImage.message().contains("PNG")
+    assert OcrError.ModelMissing { name: "det.onnx" }.message().contains("det.onnx")
+    assert OcrError.Inference { what: "boom" }.message().contains("boom")
+    assert OcrError.Cancelled.message().contains("cancel")
+}

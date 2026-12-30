@@ -1,0 +1,92 @@
+namespace hemoglyph
+
+fn inf_spec(file: str, blake: str, chars: str, h: u32, w: u32) -> ModelSpec {
+    ModelSpec {
+        file: file.clone(), blake3: blake.clone(), chars: chars.clone(), license: "Apache-2.0".clone(),
+        input_height: h, input_width: w,
+        mean: [0.5f64, 0.5f64, 0.5f64], std: [0.5f64, 0.5f64, 0.5f64],
+        scale: 0.00392156862745098f64, thresh: 0.3f64, box_thresh: 0.6f64,
+        unclip_ratio: 1.5f64, limit_side_len: 960u32,
+    }
+}
+
+fn inf_manifest(blake: str) -> Manifest {
+    Manifest {
+        name: "test-pack".clone(), version: "1".clone(), license: "Apache-2.0".clone(),
+        source: "unit test".clone(),
+        det: inf_spec("det.onnx".clone(), blake.clone(), "".clone(), 0u32, 0u32),
+        rec_en: inf_spec("en.onnx".clone(), blake.clone(), "en.chars.txt".clone(), 48u32, 3200u32),
+        rec_ta: inf_spec("ta.onnx".clone(), blake.clone(), "ta.chars.txt".clone(), 48u32, 3200u32),
+        table: inf_spec("table.onnx".clone(), blake.clone(), "".clone(), 488u32, 488u32),
+    }
+}
+
+test "tensor shape and element count" {
+    let t = Tensor { shape: [2u64, 3u64, 4u64], data: [1.0f32, 2.0f32] }
+    assert t.rank() == 3u64
+    assert t.numel() == 24u64
+    let empty = Tensor { shape: [], data: [] }
+    assert empty.rank() == 0u64 && empty.numel() == 1u64
+}
+
+test "runtime is the pinned pure-Blood onnxrt adapter" {
+    assert runtime_name().contains("onnxrt-blood")
+}
+
+test "malformed model bytes fail with a typed error" {
+    let r = try load([1u8, 2u8, 3u8, 4u8])
+    assert r.is_err()
+    assert (r.err() ?? OcrError.Cancelled) is .ModelInvalid
+}
+
+test "model pack manifest, characters and checksum validation" {
+    provide { std.sys.MemFs } {
+        let model_bytes: Vec<u8> = [10u8, 20u8, 30u8, 40u8].to_vec()
+        let digest = hex_of(std.hash.blake3(model_bytes.view_of()))
+        let manifest = inf_manifest(digest)
+        std.sys.Fs.make_dir_all("pack")?
+        let text = std.json.encode(manifest)
+        std.sys.write_text("pack/manifest.json", text)?
+        std.sys.write_text("pack/en.chars.txt", "a\nb\n\n")?
+        std.sys.write_text("pack/ta.chars.txt", "த\nமி\n")?
+        std.sys.Fs.write("pack/en.onnx", model_bytes.clone())?
+        std.sys.Fs.write("pack/ta.onnx", model_bytes.clone())?
+        std.sys.Fs.write("pack/det.onnx", model_bytes.clone())?
+        std.sys.Fs.write("pack/table.onnx", model_bytes.clone())?
+        let pack = load_pack("pack")?
+        assert pack.manifest.name == "test-pack"
+        assert pack.en_chars.len() == 2u64
+        assert pack.en_chars[0u64] == "a" && pack.en_chars[1u64] == "b"
+        assert pack.ta_chars.len() == 2u64 && pack.ta_chars[0u64] == "த"
+        let got = read_model(pack, pack.manifest.det.clone())?
+        assert got.len() == 4u64 && got[3u64] == 40u8
+        // Tampering with a weight file must fail verification.
+        std.sys.Fs.write("pack/det.onnx", [0u8, 0u8, 0u8, 0u8].to_vec())?
+        let bad = try read_model(pack, pack.manifest.det.clone())
+        assert bad.is_err()
+        assert (bad.err() ?? OcrError.Cancelled) is .ModelInvalid
+    }
+}
+
+test "missing manifest is a typed missing-model error" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("empty")?
+        let r = try load_pack("empty")
+        assert r.is_err()
+        assert (r.err() ?? OcrError.Cancelled) is .ModelMissing
+    }
+}
+
+test "spec lookup resolves roles and rejects unknown roles" {
+    provide { std.sys.MemFs } {
+        let manifest = inf_manifest("abc".clone())
+        let pack = ModelPack { root: "pack".clone(), manifest, en_chars: [], ta_chars: [] }
+        assert pack.spec_for("det")?.file == "det.onnx"
+        assert pack.spec_for("rec_en")?.file == "en.onnx"
+        assert pack.spec_for("rec_ta")?.file == "ta.onnx"
+        assert pack.spec_for("table")?.file == "table.onnx"
+        let r = try pack.spec_for("bogus")
+        assert r.is_err()
+        assert (r.err() ?? OcrError.Cancelled) is .ModelMissing
+    }
+}

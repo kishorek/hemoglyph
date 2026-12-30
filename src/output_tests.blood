@@ -1,0 +1,83 @@
+namespace hemoglyph
+
+fn oline(text: str, conf: f32) -> Line {
+    Line { text: text.clone(), box: Quad.rect(10.0f32, 10.0f32, 100.0f32, 30.0f32), script: .English, confidence: conf }
+}
+
+fn opage() -> Page {
+    let lines: Vec<Line> = Vec.new()
+    lines.push(oline("First line", 0.9f32))
+    lines.push(oline("Second line", 0.8f32))
+    let cells: Vec<Cell> = Vec.new()
+    cells.push(Cell { row: 0u32, col: 0u32, row_span: 1u32, col_span: 2u32, box: Quad.rect(0.0f32, 0.0f32, 20.0f32, 10.0f32), text: "A<&>\"'".clone(), confidence: 0.95f32 })
+    cells.push(Cell { row: 0u32, col: 2u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(20.0f32, 0.0f32, 30.0f32, 10.0f32), text: "=SUM(A1)".clone(), confidence: 0.9f32 })
+    cells.push(Cell { row: 1u32, col: 0u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(0.0f32, 10.0f32, 10.0f32, 20.0f32), text: "x,y".clone(), confidence: 0.9f32 })
+    cells.push(Cell { row: 1u32, col: 1u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(10.0f32, 10.0f32, 20.0f32, 20.0f32), text: "\"quote\"".clone(), confidence: 0.9f32 })
+    cells.push(Cell { row: 1u32, col: 2u32, row_span: 1u32, col_span: 1u32, box: Quad.rect(20.0f32, 10.0f32, 30.0f32, 20.0f32), text: "தமிழ்".clone(), confidence: 0.9f32 })
+    let t = Table { rows: 2u32, cols: 3u32, cells, box: Quad.rect(0.0f32, 0.0f32, 30.0f32, 20.0f32) }
+    let blocks: Vec<Block> = Vec.new()
+    blocks.push(Block.Paragraph(lines))
+    blocks.push(Block.Table(t))
+    let warnings: Vec<str> = ["a warning".clone()]
+    Page { width: 100u32, height: 50u32, blocks, warnings, timings: [] }
+}
+
+test "plain text keeps lines and tab-separated table" {
+    let s = to_text(opage())
+    assert s.contains("First line\nSecond line")
+    assert s.contains("A<&>\"'\t\t=SUM(A1)")
+    assert s.contains("x,y\t\"quote\"\tதமிழ்")
+}
+
+test "markdown repeats merged grid with a blank" {
+    let s = to_markdown(opage())
+    assert s.contains("First line Second line")
+    assert s.contains("| A<&>\"' |  | =SUM(A1) |")
+    assert s.contains("| --- | --- | --- |")
+    assert s.contains("| x,y | \"quote\" | தமிழ் |")
+}
+
+test "HTML preserves spans and escapes cells" {
+    let s = to_html(opage())
+    assert s.contains("<p>First line Second line</p>")
+    assert s.contains("colspan=\"2\"")
+    assert s.contains("A&lt;&amp;&gt;&quot;&#39;")
+    assert s.contains("<td>=SUM(A1)</td>")
+    assert !s.contains("A<&>")
+}
+
+test "CSV neutralises formulas and quotes fields" {
+    let s = to_csv(opage())
+    assert s.contains("'=SUM(A1)")
+    assert s.contains("\"x,y\"")
+    assert s.contains("\"\"\"quote\"\"\"")
+    let formula = csv_field("@cmd")
+    assert formula == "'@cmd"
+    let negative = csv_field("-1+1")
+    assert negative == "'-1+1"
+    let plain = csv_field("safe")
+    assert plain == "safe"
+}
+
+test "JSON has positions, confidence and escaped strings" {
+    let s = to_json(opage())
+    assert s.contains("\"width\": 100")
+    assert s.contains("\"type\":\"paragraph\"")
+    assert s.contains("\"type\":\"table\"")
+    assert s.contains("\"text\":\"A<&>\\\"'\"")
+    assert s.contains("\"col_span\":2")
+    assert s.contains("\"confidence\":0.9")
+    assert s.contains("\"stage\"") == false
+}
+
+test "format parser and render dispatch" {
+    assert (parse_format("md").ok() ?? .Text) is .Markdown
+    assert (parse_format("JSON").ok() ?? .Text) is .Json
+    assert parse_format("docx").is_err()
+    let s = render(opage(), .Markdown)
+    assert s.contains("| --- |")
+}
+
+test "csv strips newlines in cells" {
+    assert csv_field("a\nb") == "a b"
+}

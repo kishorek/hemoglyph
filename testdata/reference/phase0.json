@@ -1,0 +1,69 @@
+{
+  "onnxruntime": "1.32.0",
+  "cases": {
+    "det": {
+      "model": "det.onnx",
+      "input_shape": [
+        1,
+        3,
+        640,
+        640
+      ],
+      "seed": 1,
+      "output_shape": [
+        1,
+        1,
+        640,
+        640
+      ],
+      "dtype": "float32",
+      "min": 0.0,
+      "max": 4.9173831939697266e-06,
+      "sum": 0.22657173871994019,
+      "checksum": "846b30d148d41fbe",
+      "ort_ms_1thread": 263.88
+    },
+    "rec_en": {
+      "model": "en.onnx",
+      "input_shape": [
+        1,
+        3,
+        48,
+        320
+      ],
+      "seed": 2,
+      "output_shape": [
+        1,
+        40,
+        438
+      ],
+      "dtype": "float32",
+      "min": 3.4302864548863e-08,
+      "max": 0.6910949945449829,
+      "sum": 39.999996185302734,
+      "checksum": "b5993af71c0eff85",
+      "ort_ms_1thread": 58.96
+    },
+    "rec_ta": {
+      "model": "ta.onnx",
+      "input_shape": [
+        1,
+        3,
+        48,
+        320
+      ],
+      "seed": 3,
+      "output_shape": [
+        1,
+        40,
+        515
+      ],
+      "dtype": "float32",
+      "min": 8.234479764723801e-10,
+      "max": 0.8550829887390137,
+      "sum": 40.00000762939453,
+      "checksum": "b7b6b40147ccee32",
+      "ort_ms_1thread": 55.0
+    }
+  }
+}

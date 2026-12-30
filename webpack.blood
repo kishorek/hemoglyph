@@ -1,0 +1,39 @@
+namespace hemoglyph.webpack
+
+/// Pack the compiled WebAssembly module into the single-file HTML app.
+///
+/// Usage: blood run hemoglyph.webpack.main -- WASM TEMPLATE OUT.html
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3u64 {
+            std.sys.Stdio.eprintln("usage: hemoglyph.webpack.main WASM TEMPLATE OUT.html")
+            return 2u8
+        }
+        let wasm_res = try std.sys.Fs.read(args[0])
+        let .Ok(wasm) = wasm_res else {
+            std.sys.Stdio.eprintln("hemoglyph webpack: cannot read ${args[0]}")
+            return 1u8
+        }
+        let tpl_res = try std.sys.Fs.read(args[1])
+        let .Ok(tpl_bytes) = tpl_res else {
+            std.sys.Stdio.eprintln("hemoglyph webpack: cannot read ${args[1]}")
+            return 1u8
+        }
+        let template = std.text.from_utf8_lossy(tpl_bytes)
+        let marker = "__HEMOGLYPH_WASM_BASE64__"
+        if !template.contains(marker) {
+            std.sys.Stdio.eprintln("hemoglyph webpack: template is missing $marker")
+            return 1u8
+        }
+        let b64 = std.enc.base64_str(wasm, std.enc.Base64.Standard)
+        let html = template.replace(marker, b64)
+        let w_res = try std.sys.Fs.write(args[2], std.bytes.of_str(html))
+        let .Ok(_) = w_res else {
+            std.sys.Stdio.eprintln("hemoglyph webpack: cannot write ${args[2]}")
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("wrote ${args[2]} (${html.len()} bytes, wasm ${wasm.len()} bytes)")
+        0u8
+    }
+}
