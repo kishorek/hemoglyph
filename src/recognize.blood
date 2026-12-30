@@ -150,7 +150,8 @@ pub fn recognize_crops(rec: RecModels, crops: Vec<Raster>) -> Vec<RecOutput> fai
         let i = 0u64
         while i < n {
             let r = ta_out[i]
-            if looks_latin(r.text) || r.confidence < 0.75f32 || r.script is .English {
+            let latin = looks_latin(r.text) || r.script is .English
+            if r.confidence < 0.75f32 || (latin && r.confidence < 0.95f32) {
                 need.push(i)
                 need_crops.push(crops[i].clone())
             }

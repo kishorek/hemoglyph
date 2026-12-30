@@ -157,10 +157,11 @@ no filesystem.
 - Character lists are checked for logical order (pre-base signs like `ெ` follow their
   consonant in the dictionary). A vowel sign or pulli without a consonant is flagged in
   `warnings`, never silently deleted.
-- The Tamil model reads each line first. The English model runs when the result looks
-  Latin, is classified English, or has confidence below 0.75; the stronger reading wins
-  with a preference for English on Latin text. If only one language is enabled, only
-  that model runs.
+- The Tamil model reads each line first. The English model runs when confidence is below
+  0.75, or for Latin-looking/English-classified text when confidence is below 0.95; a
+  high-confidence Latin line keeps the Tamil model's reading and skips the extra run.
+  When both run, the stronger reading wins with a preference for English on Latin text.
+  If only one language is enabled, only that model runs.
 - Look-alikes (`ா`/`ர`, `௧`/`க`, `ௌ`/`ெள`) are kept distinct; tests cover them.
 - The only context correction is a standalone `ா` token → `ர`. No dictionaries ship
   enabled, so names, places and numbers are not rewritten.
